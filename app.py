@@ -271,7 +271,7 @@ def comparar_compacto(expressao: str) -> str:
         + expressao
         + " AS TEXT), '')), '"
         + _ACENTOS
-        + "-./ ', '"
+        + "-./ #', '"
         + _SEM_ACENTO
         + "') LIKE ? ESCAPE '\\'"
     )
@@ -5967,14 +5967,17 @@ def pedidos_do_termo(termo: str) -> list[str]:
         if item.isdigit() and len(item) < 4:
             continue
         marca = like(item)
+        params_obs = [marca, marca]
+        filtro_obs = comparar_busca("observacoes") + " OR " + comparar_busca("nota_fiscal")
+        compacto = _compacto_busca(item)
+        if len(compacto) >= 3:
+            filtro_obs += " OR " + comparar_compacto("observacoes")
+            params_obs.append(like(compacto))
         _acumular_pedidos(
             pedidos,
             query(
-                "SELECT DISTINCT ltrim(trim(codvenda), '0') FROM next_pedido_detalhe WHERE "
-                + comparar_busca("observacoes")
-                + " OR "
-                + comparar_busca("nota_fiscal"),
-                (marca, marca),
+                "SELECT DISTINCT ltrim(trim(codvenda), '0') FROM next_pedido_detalhe WHERE " + filtro_obs,
+                tuple(params_obs),
             ),
         )
         campos_os = (
@@ -6409,7 +6412,81 @@ def garantir_pedido_detalhe() -> None:
             )
         )
         conn.execute(text("ALTER TABLE next_pedido_detalhe ADD COLUMN IF NOT EXISTS os_oficina text"))
+    preencher_descricoes_venda()
     st.session_state.pedido_detalhe_ok = True
+
+
+def preencher_descricoes_venda() -> None:
+    if st.session_state.get("descricoes_venda_ok"):
+        return
+    alterados = 0
+    with engine().begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TEMP TABLE next_prod_fab_norm ON COMMIT DROP AS
+                SELECT DISTINCT ON (norm) descricao, norm
+                FROM (
+                    SELECT descricao, ltrim(NULLIF(TRIM(cod_fabricante), ''), '0') AS norm
+                    FROM next_produto
+                    WHERE TRIM(COALESCE(descricao, '')) <> ''
+                      AND TRIM(COALESCE(cod_fabricante, '')) <> ''
+                ) t
+                WHERE TRIM(COALESCE(norm, '')) <> ''
+                ORDER BY norm, descricao
+                """
+            )
+        )
+        conn.execute(text("CREATE INDEX next_prod_fab_norm_idx ON next_prod_fab_norm (norm)"))
+        for sql in (
+            """
+            UPDATE next_venda_item v
+            SET produto = p.descricao
+            FROM next_produto p
+            WHERE TRIM(COALESCE(v.produto, '')) = ''
+              AND TRIM(COALESCE(p.descricao, '')) <> ''
+              AND TRIM(COALESCE(v.cod_fabricante, '')) <> ''
+              AND p.cod_fabricante = v.cod_fabricante
+            """,
+            """
+            UPDATE next_venda_item v
+            SET produto = p.descricao
+            FROM next_prod_fab_norm p
+            WHERE TRIM(COALESCE(v.produto, '')) = ''
+              AND TRIM(COALESCE(v.cod_fabricante, '')) <> ''
+              AND ltrim(NULLIF(TRIM(v.cod_fabricante), ''), '0') = p.norm
+            """,
+            """
+            UPDATE next_venda_item v
+            SET produto = p.descricao
+            FROM next_produto p
+            WHERE TRIM(COALESCE(v.produto, '')) = ''
+              AND TRIM(COALESCE(p.descricao, '')) <> ''
+              AND TRIM(COALESCE(v.cod_fabricante, '')) <> ''
+              AND p.codigo = v.cod_fabricante
+            """,
+            """
+            UPDATE next_venda_item v
+            SET produto = p.descricao
+            FROM next_produto p
+            WHERE TRIM(COALESCE(v.produto, '')) = ''
+              AND TRIM(COALESCE(p.descricao, '')) <> ''
+              AND TRIM(COALESCE(v.cod_original, '')) <> ''
+              AND (
+                p.cod_original = v.cod_original
+                OR p.cod_fabricante = v.cod_original
+                OR p.codigo = v.cod_original
+                OR (
+                    TRIM(COALESCE(p.cod_fabricante, '')) <> ''
+                    AND ltrim(p.cod_fabricante, '0') = ltrim(v.cod_original, '0')
+                )
+              )
+            """,
+        ):
+            alterados += int(conn.execute(text(sql)).rowcount or 0)
+    st.session_state.descricoes_venda_ok = True
+    if alterados:
+        st.cache_data.clear()
 
 
 def garantir_os_detalhe() -> None:
@@ -8100,7 +8177,8 @@ def listar_pagar_a_vencer_por_mes(contas: pd.DataFrame, total_lista) -> None:
         return
     st.caption(
         "Cada mês de vencimento fica na sua própria listagem. "
-        "No dia seguinte ao vencimento, se não forem quitadas, passam para a lista vermelha."
+        "No dia seguinte ao vencimento, se não forem quitadas, passam para a lista vermelha. "
+        "Pedido abre o pedido de venda. Baixar abre a baixa."
     )
     for chave, titulo, bloco in grupos_a_vencer_por_mes(contas):
         with st.container(border=True):
@@ -9164,7 +9242,8 @@ def _painel_operacao_contas(tipo: str) -> None:
         coluna_vencidas = st.container()
         coluna_avencer = st.container()
     else:
-        coluna_vencidas, coluna_avencer = st.columns(2, gap="medium")
+        coluna_vencidas = st.container()
+        coluna_avencer = None
     with coluna_vencidas:
         st.html('<div id="next-vencidas" style="scroll-margin-top:80px"></div>')
         titulo_central(nome_lista_next(tipo, True))
@@ -9199,34 +9278,32 @@ def _painel_operacao_contas(tipo: str) -> None:
                 mostrar_vinculo=tipo == "receber",
                 mostrar_excluir=tipo == "pagar",
             )
-    with coluna_avencer:
-        st.html('<div id="next-avencer" style="scroll-margin-top:80px"></div>')
-        titulo_central(nome_lista_next(tipo, False))
-        a1, a2 = st.columns(2)
-        a1.metric("Quantidade", inteiro(len(a_vencer)))
-        a2.metric("Valor", brl(total_lista(a_vencer)))
-        if a_vencer.empty:
-            st.info("Nenhuma conta em aberto por vencer.")
-        else:
-            st.caption(
-                "No dia seguinte ao vencimento, se não forem quitadas, passam para a lista vermelha. "
-                "Pedido abre o pedido de venda."
-                + (
-                    " O.S. NeXT abre a ordem no NeXT. O.S. Oficina abre a ordem na Oficina Integrada. "
+    if tipo == "pagar":
+        listar_pagar_a_vencer_por_mes(a_vencer, total_lista)
+    else:
+        with coluna_avencer:
+            st.html('<div id="next-avencer" style="scroll-margin-top:80px"></div>')
+            titulo_central(nome_lista_next(tipo, False))
+            a1, a2 = st.columns(2)
+            a1.metric("Quantidade", inteiro(len(a_vencer)))
+            a2.metric("Valor", brl(total_lista(a_vencer)))
+            if a_vencer.empty:
+                st.info("Nenhuma conta em aberto por vencer.")
+            else:
+                st.caption(
+                    "No dia seguinte ao vencimento, se não forem quitadas, passam para a lista vermelha. "
+                    "Pedido abre o pedido de venda. "
+                    "O.S. NeXT abre a ordem no NeXT. O.S. Oficina abre a ordem na Oficina Integrada. "
                     "O. TOP abre o painel da Oficina Top para procurar a O.S. citada como OS # na observação."
-                    if tipo == "receber"
-                    else ""
                 )
-            )
-            listar_next_abertas(
-                a_vencer,
-                chave_ids="nx_ids_avencer",
-                chave_click="nx_click_baixar_avencer",
-                ao_clicar=click_baixar_avencer,
-                alt="Contas a vencer do Next",
-                mostrar_vinculo=tipo == "receber",
-                mostrar_excluir=tipo == "pagar",
-            )
+                listar_next_abertas(
+                    a_vencer,
+                    chave_ids="nx_ids_avencer",
+                    chave_click="nx_click_baixar_avencer",
+                    ao_clicar=click_baixar_avencer,
+                    alt="Contas a vencer do Next",
+                    mostrar_vinculo=True,
+                )
     st.html('<div id="next-recentes" style="scroll-margin-top:80px"></div>')
     st.subheader("Documentos baixados")
     st.caption(
@@ -10143,11 +10220,19 @@ def abrir_documento_cruz() -> None:
         return
     try:
         indice = click.row
+        rotulo = str(click.label or "")
     except AttributeError:
         indice = click["row"]
+        rotulo = str(click.get("label") or "")
     if isinstance(indice, int) and 0 <= indice < len(ids):
-        st.session_state.cruz_doc_id = str(ids[indice])
-        st.session_state.cruz_doc_tipo = st.session_state.get("cruz_lista") or "pedido"
+        codigo = str(ids[indice])
+        tipo = st.session_state.get("cruz_lista") or "pedido"
+        if "imprimir" in sem_acento(rotulo).casefold():
+            st.session_state.cruz_print_id = codigo
+            st.session_state.cruz_print_tipo = tipo
+            return
+        st.session_state.cruz_doc_id = codigo
+        st.session_state.cruz_doc_tipo = tipo
 
 
 def fechar_documento_cruz() -> None:
@@ -10170,9 +10255,71 @@ def _where_doc(termo: str, codigo_sql: str, campos: list[str]) -> tuple[str, lis
         return "", []
     partes = [f"{codigo_sql} = ?"]
     params: list = [termo]
+    if termo.isdigit():
+        partes.append(f"ltrim(COALESCE(CAST({codigo_sql} AS TEXT), ''), '0') = ?")
+        params.append(str(int(termo)))
     for campo in campos:
         partes.append(comparar_busca(campo))
         params.append(like(termo))
+    return " WHERE " + " OR ".join(partes), params
+
+
+def _condicoes_obs_detalhe(termo: str) -> tuple[str, list]:
+    campos = ("d.observacoes", "d.nota_fiscal", "d.marca", "d.numero")
+    partes = [comparar_busca(campo) for campo in campos]
+    params = [like(termo)] * len(campos)
+    compacto = _compacto_busca(termo)
+    if len(compacto) >= 3:
+        partes.append(comparar_compacto("d.observacoes"))
+        params.append(like(compacto))
+    return " OR ".join(partes), params
+
+
+def _sql_obs_detalhe(liga: str, termo: str) -> tuple[str, list]:
+    condicao, params = _condicoes_obs_detalhe(termo)
+    return (
+        "EXISTS (SELECT 1 FROM next_pedido_detalhe d WHERE "
+        + liga
+        + " AND ("
+        + condicao
+        + "))"
+    ), params
+
+
+def _liga_obs_orcamento() -> str:
+    return (
+        "("
+        "ltrim(COALESCE(d.codorcamento, ''), '0') = ltrim(COALESCE(o.numero, ''), '0') "
+        "OR EXISTS ("
+        "SELECT 1 FROM next_venda_item v "
+        "JOIN next_nf_saida n ON TRIM(COALESCE(n.nota, '')) <> '' AND n.nota = v.nota "
+        "WHERE ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(d.codvenda, ''), '0') "
+        "AND ltrim(COALESCE(n.orcamento, ''), '0') = ltrim(COALESCE(o.numero, ''), '0')"
+        ")"
+        ")"
+    )
+
+
+def _where_pedido(termo: str) -> tuple[str, list]:
+    if not termo:
+        return "", []
+    partes = []
+    params: list = []
+    if termo.isdigit():
+        partes.append("ltrim(COALESCE(v.codvenda, ''), '0') = ?")
+        params.append(str(int(termo)))
+    else:
+        partes.append("v.codvenda = ?")
+        params.append(termo)
+    for campo in ("v.cliente", "v.produto"):
+        partes.append(comparar_busca(campo))
+        params.append(like(termo))
+    sql_obs, params_obs = _sql_obs_detalhe(
+        "ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(d.codvenda, ''), '0')",
+        termo,
+    )
+    partes.append(sql_obs)
+    params.extend(params_obs)
     return " WHERE " + " OR ".join(partes), params
 
 
@@ -10183,15 +10330,20 @@ def _grade_documentos(lista: pd.DataFrame, pessoa: str) -> None:
     st.session_state.cruz_ids = [str(valor) for valor in lista["codigo"].tolist()]
     grade = pd.DataFrame(
         {
-            "Abrir": ["Abrir"] * len(lista),
+            "Abrir": [[":material/open_in_new: Abrir", ":material/print: Imprimir"]] * len(lista),
             "Número": lista["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
             "Data": lista["data"].map(lambda valor: data_br(valor) or "—"),
             pessoa: lista["pessoa"].map(lambda valor: texto_limpo(valor) or "—"),
             "Situação": lista["situacao"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Observação": lista["observacao"].map(lambda valor: texto_limpo(valor) or "—")
+            if "observacao" in lista.columns
+            else "—",
             "Peças": lista["itens"].map(lambda valor: int(valor or 0)),
             "Valor": lista["valor"].map(lambda valor: float(valor or 0)),
         }
     )
+    if "observacao" not in lista.columns:
+        grade = grade.drop(columns=["Observação"])
     if "protocolo" in lista.columns:
         grade.insert(5, "Protocolo", lista["protocolo"].map(lambda valor: texto_limpo(valor) or "—"))
     if "chave" in lista.columns:
@@ -10201,7 +10353,7 @@ def _grade_documentos(lista: pd.DataFrame, pessoa: str) -> None:
             "Abrir",
             type="primary",
             width="small",
-            help="Abre o documento com as peças e os eventos",
+            help="Abre o documento ou imprime pedido, orçamento e ordem de serviço",
             on_click=abrir_documento_cruz,
             key="cruz_click",
         ),
@@ -10209,9 +10361,12 @@ def _grade_documentos(lista: pd.DataFrame, pessoa: str) -> None:
         "Data": st.column_config.TextColumn("Data", width="small"),
         pessoa: st.column_config.TextColumn(pessoa, width=160),
         "Situação": st.column_config.TextColumn("Situação", width="small"),
+        "Observação": st.column_config.TextColumn("Observação", width=240),
         "Peças": st.column_config.NumberColumn("Peças", format="%d", width="small"),
         "Valor": st.column_config.NumberColumn("Valor", format="R$ %.2f", width="small"),
     }
+    if "Observação" not in grade.columns:
+        colunas.pop("Observação", None)
     if "Protocolo" in grade.columns:
         colunas["Protocolo"] = st.column_config.TextColumn("Protocolo")
     if "Chave" in grade.columns:
@@ -10518,6 +10673,20 @@ def aplicar_pedido(codigo: str, valores: dict[str, str]) -> None:
     texto_data = (valores.get("emissao") or "").strip()
     emissao = _data_informada(texto_data)
     with engine().begin() as conn:
+        if "obs" in valores:
+            conn.execute(
+                text(
+                    """
+                    UPDATE next_pedido_detalhe
+                    SET observacoes = :obs
+                    WHERE ltrim(COALESCE(codvenda, ''), '0') = ltrim(:codvenda, '0')
+                    """
+                ),
+                {
+                    "obs": (valores.get("obs") or "").strip() or None,
+                    "codvenda": _chave_numero(codigo),
+                },
+            )
         if texto_data and emissao is None:
             conn.execute(
                 text(
@@ -10882,75 +11051,348 @@ def painel_do_cliente(nome: str, chave: str, papel: str = "cliente") -> None:
         )
 
 
-def ficha_pedido(codigo: str) -> None:
-    pecas = query(
-        """
+def _sql_lateral_produto(alias: str = "v") -> str:
+    return f"""
+        LEFT JOIN LATERAL (
+            SELECT p.codigo, p.descricao, p.estoque, p.local_estoque, p.preco_compra
+            FROM next_produto p
+            WHERE TRIM(COALESCE(p.descricao, '')) <> ''
+              AND (
+                    (
+                        TRIM(COALESCE({alias}.cod_fabricante, '')) <> ''
+                        AND (
+                            p.cod_fabricante = {alias}.cod_fabricante
+                            OR (
+                                TRIM(COALESCE(p.cod_fabricante, '')) <> ''
+                                AND ltrim(p.cod_fabricante, '0') = ltrim({alias}.cod_fabricante, '0')
+                            )
+                            OR p.codigo = {alias}.cod_fabricante
+                            OR (
+                                {alias}.cod_fabricante ~ '^[0-9]+$'
+                                AND p.codigo ~ '^[0-9]+$'
+                                AND ltrim(p.codigo, '0') = ltrim({alias}.cod_fabricante, '0')
+                            )
+                        )
+                    )
+                    OR (
+                        TRIM(COALESCE({alias}.cod_original, '')) <> ''
+                        AND (
+                            p.cod_original = {alias}.cod_original
+                            OR p.cod_fabricante = {alias}.cod_original
+                            OR p.codigo = {alias}.cod_original
+                            OR (
+                                TRIM(COALESCE(p.cod_fabricante, '')) <> ''
+                                AND ltrim(p.cod_fabricante, '0') = ltrim({alias}.cod_original, '0')
+                            )
+                        )
+                    )
+              )
+            ORDER BY
+              CASE
+                WHEN p.cod_fabricante = {alias}.cod_fabricante THEN 0
+                WHEN TRIM(COALESCE(p.cod_fabricante, '')) <> ''
+                 AND TRIM(COALESCE({alias}.cod_fabricante, '')) <> ''
+                 AND ltrim(p.cod_fabricante, '0') = ltrim({alias}.cod_fabricante, '0') THEN 1
+                WHEN p.codigo = {alias}.cod_fabricante THEN 2
+                ELSE 3
+              END,
+              p.codigo
+            LIMIT 1
+        ) prod ON TRUE
+    """
+
+
+def _pecas_pedido(codigo: str) -> pd.DataFrame:
+    chave = _chave_numero(codigo)
+    return query(
+        f"""
         SELECT v.produto, v.unidade, v.quantidade, v.preco, v.marca, v.grupo,
                v.cod_original, v.cod_fabricante, v.nota, v.data, v.cliente,
                v.vendedor, v.condicao, v.status,
-               (
-                   SELECT p.codigo
-                   FROM next_produto p
-                   WHERE trim(COALESCE(v.cod_fabricante, '')) <> ''
-                     AND p.cod_fabricante = v.cod_fabricante
-                   ORDER BY p.codigo
-                   LIMIT 1
-               ) AS codigo_produto,
-               (
-                   SELECT p.descricao
-                   FROM next_produto p
-                   WHERE trim(COALESCE(v.cod_fabricante, '')) <> ''
-                     AND p.cod_fabricante = v.cod_fabricante
-                   ORDER BY p.codigo
-                   LIMIT 1
-               ) AS descricao_produto,
-               (
-                   SELECT p.descricao
-                   FROM next_produto p
-                   WHERE trim(COALESCE(v.cod_original, '')) <> ''
-                     AND (
-                         p.cod_original = v.cod_original
-                         OR p.cod_fabricante = v.cod_original
-                         OR p.codigo = v.cod_original
-                     )
-                     AND trim(COALESCE(p.descricao, '')) <> ''
-                   ORDER BY p.codigo
-                   LIMIT 1
-               ) AS descricao_original,
-               (
-                   SELECT p.estoque
-                   FROM next_produto p
-                   WHERE trim(COALESCE(v.cod_fabricante, '')) <> ''
-                     AND p.cod_fabricante = v.cod_fabricante
-                   ORDER BY p.codigo
-                   LIMIT 1
-               ) AS estoque,
-               (
-                   SELECT p.local_estoque
-                   FROM next_produto p
-                   WHERE trim(COALESCE(v.cod_fabricante, '')) <> ''
-                     AND p.cod_fabricante = v.cod_fabricante
-                   ORDER BY p.codigo
-                   LIMIT 1
-               ) AS local_estoque,
-               (
-                   SELECT p.preco_compra
-                   FROM next_produto p
-                   WHERE trim(COALESCE(v.cod_fabricante, '')) <> ''
-                     AND p.cod_fabricante = v.cod_fabricante
-                   ORDER BY p.codigo
-                   LIMIT 1
-               ) AS preco_compra
+               prod.codigo AS codigo_produto,
+               prod.descricao AS descricao_produto,
+               prod.descricao AS descricao_original,
+               prod.estoque AS estoque,
+               prod.local_estoque AS local_estoque,
+               prod.preco_compra AS preco_compra
         FROM next_venda_item v
-        WHERE v.codvenda = ?
-        ORDER BY v.produto
+        {_sql_lateral_produto("v")}
+        WHERE ltrim(COALESCE(v.codvenda, ''), '0') = ?
+        ORDER BY v.id
         """,
-        (codigo,),
+        (chave,),
     )
+
+
+def _grade_produtos_pedido(pecas: pd.DataFrame) -> tuple[pd.DataFrame, float, bool]:
+    linhas = []
+    custo = 0.0
+    tem_custo = False
+    for item in pecas.itertuples(index=False):
+        qtd = 0.0 if item.quantidade is None or pd.isna(item.quantidade) else float(item.quantidade)
+        preco = 0.0 if item.preco is None or pd.isna(item.preco) else float(item.preco)
+        codigo_item = (
+            texto_limpo(item.codigo_produto)
+            or texto_limpo(item.cod_fabricante)
+            or texto_limpo(item.cod_original)
+        )
+        if item.preco_compra is not None and not pd.isna(item.preco_compra):
+            tem_custo = True
+            custo += qtd * float(item.preco_compra)
+        linhas.append(
+            {
+                "Código": codigo_item,
+                "Descrição do produto": (
+                    texto_limpo(item.descricao_produto)
+                    or texto_limpo(item.descricao_original)
+                    or texto_limpo(item.produto)
+                ),
+                "UN": texto_limpo(item.unidade),
+                "Qtde.": qtd,
+                "Preço unitário": preco,
+                "ICMS (%)": None,
+                "IPI (%)": None,
+                "ICMSST (%)": None,
+                "Tp. desc.": None,
+                "Desc.": None,
+                "Valor": round(qtd * preco, 2),
+                "Marca": texto_limpo(item.marca),
+                "Grupo": texto_limpo(item.grupo),
+                "Local": texto_limpo(item.local_estoque),
+                "Qtde. atual": None if item.estoque is None or pd.isna(item.estoque) else float(item.estoque),
+                "Cód. original": texto_limpo(item.cod_original),
+                "Cód. fabricante": texto_limpo(item.cod_fabricante),
+            }
+        )
+    return pd.DataFrame(linhas), custo, tem_custo
+
+
+def _descricao_cadastro(codigo: str) -> str:
+    texto = texto_limpo(codigo)
+    if not texto:
+        return ""
+    achado = query(
+        """
+        SELECT descricao
+        FROM next_produto
+        WHERE TRIM(COALESCE(descricao, '')) <> ''
+          AND (
+            codigo = ?
+            OR cod_fabricante = ?
+            OR (
+                TRIM(COALESCE(cod_fabricante, '')) <> ''
+                AND ltrim(cod_fabricante, '0') = ltrim(?, '0')
+            )
+            OR (
+                ? ~ '^[0-9]+$'
+                AND codigo ~ '^[0-9]+$'
+                AND ltrim(codigo, '0') = ltrim(?, '0')
+            )
+          )
+        ORDER BY
+          CASE
+            WHEN codigo = ? THEN 0
+            WHEN cod_fabricante = ? THEN 1
+            ELSE 2
+          END,
+          codigo
+        LIMIT 1
+        """,
+        (texto, texto, texto, texto, texto, texto, texto),
+    )
+    if achado.empty:
+        return ""
+    return texto_limpo(achado.iat[0, 0])
+
+
+def _botao_imprimir(tipo: str, codigo: str, chave: str) -> None:
+    if st.button("Imprimir", icon=":material/print:", key=f"imp_{chave}"):
+        disparar_impressao(html_documento_next(tipo, codigo))
+
+
+def _executar_impressao_cruz() -> None:
+    codigo = st.session_state.pop("cruz_print_id", None)
+    tipo = st.session_state.pop("cruz_print_tipo", None)
+    if codigo and tipo:
+        disparar_impressao(html_documento_next(str(tipo), str(codigo)))
+
+
+def _html_tabela_itens(grade: pd.DataFrame) -> str:
+    if grade is None or grade.empty:
+        return "<p class='texto'>Sem peças neste documento.</p>"
+    linhas = [
+        "<table class='itens'><thead><tr>",
+        "<th>Código</th><th>Descrição</th><th>UN</th><th>Qtde.</th>",
+        "<th>Preço unitário</th><th>Valor</th></tr></thead><tbody>",
+    ]
+    for _, row in grade.iterrows():
+        linhas.append(
+            "<tr>"
+            f"<td>{html.escape(texto_limpo(row.get('Código')))}</td>"
+            f"<td>{html.escape(texto_limpo(row.get('Descrição do produto')))}</td>"
+            f"<td>{html.escape(texto_limpo(row.get('UN')))}</td>"
+            f"<td class='num'>{html.escape(qtd_txt(row.get('Qtde.')))}</td>"
+            f"<td class='num'>{html.escape(brl(row.get('Preço unitário')))}</td>"
+            f"<td class='num'>{html.escape(brl(row.get('Valor')))}</td>"
+            "</tr>"
+        )
+    total = float(grade["Valor"].sum()) if "Valor" in grade.columns else 0.0
+    linhas.append(
+        f"<tr><td colspan='5' class='total'>Total dos produtos</td>"
+        f"<td class='num total'>{html.escape(brl(total))}</td></tr>"
+    )
+    linhas.append("</tbody></table>")
+    return "".join(linhas)
+
+
+def html_documento_next(tipo: str, codigo: str) -> str:
+    titulos = {
+        "pedido": "PEDIDO DE VENDA",
+        "orcamento": "ORÇAMENTO",
+        "os": "ORDEM DE SERVIÇO",
+    }
+    titulo = titulos.get(tipo, "DOCUMENTO")
+    numero = _chave_numero(codigo)
+    campos: list[tuple[str, str]] = []
+    obs = ""
+    grade = pd.DataFrame()
+    total_txt = "—"
+    if tipo == "pedido":
+        garantir_pedido_detalhe()
+        pecas = _pecas_pedido(codigo)
+        detalhe = detalhe_do_pedido(codigo)
+        cab = pecas.iloc[0] if not pecas.empty else None
+        cliente = texto_limpo(cab["cliente"]) if cab is not None else ""
+        campos = [
+            ("Pedido", numero),
+            ("Data de emissão", data_br(detalhe.get("data")) or (data_br(cab["data"]) if cab is not None else "")),
+            ("Data de entrega", data_br(detalhe.get("data_saida"))),
+            ("Hora", _texto_detalhe(detalhe.get("hora"))),
+            ("Cliente", cliente),
+            ("Vendedor", texto_limpo(cab["vendedor"]) if cab is not None else ""),
+            ("Condição de pagamento", texto_limpo(cab["condicao"]) if cab is not None else ""),
+            ("Nota fiscal", _texto_detalhe(detalhe.get("nota_fiscal"))),
+            ("Orçamento", _texto_detalhe(detalhe.get("codorcamento"))),
+            ("O.S. NeXT", _texto_detalhe(detalhe.get("codos"))),
+            ("O.S. Oficina", _texto_detalhe(detalhe.get("os_oficina"))),
+            ("Status", texto_limpo(cab["status"]) if cab is not None else ""),
+        ]
+        obs = _texto_detalhe(detalhe.get("observacoes"))
+        grade, _custo, _tem = _grade_produtos_pedido(pecas) if not pecas.empty else (pd.DataFrame(), 0.0, False)
+        total_planilha = detalhe.get("valor_total")
+        if total_planilha is not None and not pd.isna(total_planilha):
+            total_txt = brl(total_planilha)
+        elif not grade.empty:
+            total_txt = brl(grade["Valor"].sum())
+    elif tipo == "orcamento":
+        garantir_orcamento_item()
+        cab = query(
+            """
+            SELECT numero, emissao, cliente, status, condicao_pagto, condicao_entrega, valor
+            FROM next_orcamento
+            WHERE numero = ?
+            """,
+            (codigo,),
+        )
+        linha = cab.iloc[0] if not cab.empty else None
+        campos = [
+            ("Orçamento", numero),
+            ("Data de emissão", data_br(linha["emissao"]) if linha is not None else ""),
+            ("Cliente", texto_limpo(linha["cliente"]) if linha is not None else ""),
+            ("Status", texto_limpo(linha["status"]) if linha is not None else ""),
+            ("Condição de pagamento", texto_limpo(linha["condicao_pagto"]) if linha is not None else ""),
+            ("Condição de entrega", texto_limpo(linha["condicao_entrega"]) if linha is not None else ""),
+        ]
+        vinculos = codigos_do_vinculo(pedidos_ligados("codorcamento", codigo))
+        campos.extend(
+            [
+                ("Pedido", vinculos.get("pedido") or ""),
+                ("O.S. NeXT", vinculos.get("os_next") or ""),
+                ("O.S. Oficina", vinculos.get("os_oficina") or ""),
+            ]
+        )
+        obs_frame = query(
+            """
+            SELECT observacoes
+            FROM next_pedido_detalhe
+            WHERE codorcamento = ?
+              AND TRIM(COALESCE(observacoes, '')) <> ''
+            ORDER BY codvenda
+            LIMIT 1
+            """,
+            (_chave_numero(codigo),),
+        )
+        if not obs_frame.empty:
+            obs = _texto_detalhe(obs_frame.iat[0, 0])
+        grade = _grade_produtos_orcamento(codigo)
+        if linha is not None and linha["valor"] is not None and not pd.isna(linha["valor"]):
+            total_txt = brl(linha["valor"])
+        elif not grade.empty:
+            total_txt = brl(grade["Valor"].sum())
+    else:
+        garantir_os_detalhe()
+        cab = query(
+            """
+            SELECT codigo, emissao, cliente, tipo, funcionario, veiculo, chassi, status, baixa,
+                   total_produtos, total_servicos, total, problema, observacoes
+            FROM next_os
+            WHERE codigo = ?
+            """,
+            (codigo,),
+        )
+        linha = cab.iloc[0] if not cab.empty else None
+        campos = [
+            ("O.S. NeXT", numero),
+            ("Data de emissão", data_br(linha["emissao"]) if linha is not None else ""),
+            ("Data da baixa", data_br(linha["baixa"]) if linha is not None else ""),
+            ("Cliente", texto_limpo(linha["cliente"]) if linha is not None else ""),
+            ("Funcionário", texto_limpo(linha["funcionario"]) if linha is not None else ""),
+            ("Veículo", texto_limpo(linha["veiculo"]) if linha is not None else ""),
+            ("Chassi", texto_limpo(linha["chassi"]) if linha is not None else ""),
+            ("Tipo", texto_limpo(linha["tipo"]) if linha is not None else ""),
+            ("Status", texto_limpo(linha["status"]) if linha is not None else ""),
+            ("Problema", texto_limpo(linha["problema"]) if linha is not None else ""),
+        ]
+        obs = texto_limpo(linha["observacoes"]) if linha is not None else ""
+        grade = _grade_produtos_os(codigo)
+        if linha is not None and linha["total"] is not None and not pd.isna(linha["total"]):
+            total_txt = brl(linha["total"])
+        elif not grade.empty:
+            total_txt = brl(grade["Valor"].sum())
+    corpo_campos = "".join(_linha_doc(rotulo, valor) for rotulo, valor in campos if texto_limpo(valor))
+    obs_html = _linha_doc("Observações", obs) if obs else ""
+    estilo = _estilo_documento() + """
+    table.itens th { width: auto; }
+    table.itens td.num, table.itens td.total { text-align: right; }
+    """
+    return f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>{html.escape(titulo)} {html.escape(numero)} — {html.escape(TITULO)}</title>
+<style>{estilo}</style>
+</head>
+<body>
+{_cabecalho_documento(f"{titulo} Nº {numero}")}
+<table>
+{corpo_campos}
+{obs_html}
+{_linha_doc("Total", total_txt)}
+</table>
+{_html_tabela_itens(grade)}
+<p class="texto">{html.escape(ENDERECO_EMPRESA)}, {html.escape(date.today().strftime("%d/%m/%Y"))}.</p>
+<div class="assinatura">{html.escape(TITULO)}<br>CNPJ {html.escape(documento_empresa(CNPJ_NUMERO))}</div>
+</body>
+</html>"""
+
+
+def ficha_pedido(codigo: str) -> None:
+    pecas = _pecas_pedido(codigo)
     st.subheader(f"Pedido {_chave_numero(codigo)}")
     destaque_pedido(codigo)
     detalhe = detalhe_do_pedido(codigo)
     if detalhe or not pecas.empty:
+        _botao_imprimir("pedido", codigo, f"ped_{_chave_numero(codigo)}")
         mostrar_cartao_pedido(codigo, detalhe)
     if pecas.empty:
         if not detalhe:
@@ -11133,46 +11575,7 @@ def ficha_pedido(codigo: str) -> None:
             st.rerun()
     st.session_state.nx_editavel = False
     painel_do_cliente(cliente, f"ped_{chave}")
-    linhas = []
-    custo = 0.0
-    tem_custo = False
-    for item in pecas.itertuples(index=False):
-        qtd = 0.0 if item.quantidade is None or pd.isna(item.quantidade) else float(item.quantidade)
-        preco = 0.0 if item.preco is None or pd.isna(item.preco) else float(item.preco)
-        codigo_item = (
-            texto_limpo(item.codigo_produto)
-            or texto_limpo(item.cod_fabricante)
-            or texto_limpo(item.cod_original)
-        )
-        if item.preco_compra is not None and not pd.isna(item.preco_compra):
-            tem_custo = True
-            custo += qtd * float(item.preco_compra)
-        linhas.append(
-            {
-                "Código": codigo_item,
-                "Descrição do produto": (
-                    texto_limpo(item.descricao_produto)
-                    or texto_limpo(item.descricao_original)
-                    or texto_limpo(item.produto)
-                ),
-                "UN": texto_limpo(item.unidade),
-                "Qtde.": qtd,
-                "Preço unitário": preco,
-                "ICMS (%)": None,
-                "IPI (%)": None,
-                "ICMSST (%)": None,
-                "Tp. desc.": None,
-                "Desc.": None,
-                "Valor": round(qtd * preco, 2),
-                "Marca": texto_limpo(item.marca),
-                "Grupo": texto_limpo(item.grupo),
-                "Local": texto_limpo(item.local_estoque),
-                "Qtde. atual": None if item.estoque is None or pd.isna(item.estoque) else float(item.estoque),
-                "Cód. original": texto_limpo(item.cod_original),
-                "Cód. fabricante": texto_limpo(item.cod_fabricante),
-            }
-        )
-    grade = pd.DataFrame(linhas)
+    grade, custo, tem_custo = _grade_produtos_pedido(pecas)
     total_produtos = round(float(grade["Valor"].sum()), 2) if not grade.empty else 0.0
     produtos, servicos = st.tabs(["Dados dos produtos", "Dados de serviços"])
     with produtos:
@@ -11233,7 +11636,7 @@ def ficha_pedido(codigo: str) -> None:
         st.caption(
             "Hora, entrega, observação, desconto, nota e total do pedido vêm da planilha de detalhes quando ela traz o campo. "
             "As linhas de serviço e os impostos não vieram nessa planilha. Estoque e local são os do cadastro atual. "
-            "Quando a linha da venda não trouxe o nome da peça, a descrição é a do cadastro do produto com o mesmo código de fabricante ou o mesmo código original. "
+            "Quando a linha da venda não trouxe o nome da peça, a descrição é a do cadastro, inclusive se o código do fabricante vier com zeros à esquerda. "
         )
     if not notas.empty:
         for nota in notas.itertuples(index=False):
@@ -11301,7 +11704,7 @@ def _grade_produtos_os(codigo: str) -> pd.DataFrame:
             {
                 "Código": texto_limpo(item.codproduto),
                 "Descrição do produto": _descricao_peca_os(
-                    texto_limpo(item.descricao),
+                    texto_limpo(item.descricao) or _descricao_cadastro(texto_limpo(item.codproduto)),
                     texto_limpo(item.cod_fabricante),
                     pares,
                 ),
@@ -11357,7 +11760,7 @@ def _grade_produtos_orcamento(codigo: str) -> pd.DataFrame:
             {
                 "Código": texto_limpo(item.codproduto),
                 "Descrição do produto": _descricao_peca_os(
-                    texto_limpo(item.descricao),
+                    texto_limpo(item.descricao) or _descricao_cadastro(texto_limpo(item.codproduto)),
                     texto_limpo(item.cod_fabricante),
                     pares,
                 ),
@@ -11393,6 +11796,7 @@ def ficha_os(codigo: str) -> None:
     if cab.empty:
         st.info("Ordem de serviço não encontrada.")
         return
+    _botao_imprimir("os", codigo, f"os_{_chave_numero(codigo)}")
     linha = cab.iloc[0]
     mostrar_destaque_documento(
         f"O.S. NeXT {_chave_numero(codigo)}",
@@ -11550,6 +11954,7 @@ def dialogo_documento_cruz() -> None:
         if cab.empty:
             st.info("Orçamento não encontrado.")
             return
+        _botao_imprimir("orcamento", codigo, f"orc_{_chave_numero(codigo)}")
         vinculos = codigos_do_vinculo(pedidos_ligados("codorcamento", codigo))
         with st.container(border=True):
             st.markdown("**Vínculos**")
@@ -11815,42 +12220,81 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
                         st.rerun()
     termo = st.text_input(
         "Pesquisar documento",
-        placeholder="Número, cliente, fornecedor, produto ou veículo",
+        placeholder="Número, cliente, placa, O.S. ou texto da observação",
         key="busca_cruzamento",
     ).strip()
     limite = 80
     try:
         if ativa == "pedido":
-            if termo.isdigit():
-                where = " WHERE ltrim(v.codvenda, '0') = ?"
-                params = [str(int(termo))]
-            else:
-                where, params = _where_doc(termo, "v.codvenda", ["v.cliente", "v.produto"])
-            lista = query(
-                f"""
+            garantir_pedido_detalhe()
+            where, params = _where_pedido(termo)
+            sql_pedidos = f"""
                 SELECT v.codvenda AS codigo, MIN(v.data) AS data, MAX(v.cliente) AS pessoa,
                        MAX(v.status) AS situacao, COUNT(*) AS itens,
-                       SUM(COALESCE(v.quantidade, 0) * COALESCE(v.preco, 0)) AS valor
+                       SUM(COALESCE(v.quantidade, 0) * COALESCE(v.preco, 0)) AS valor,
+                       MAX(dobs.observacoes) AS observacao
                 FROM next_venda_item v
+                LEFT JOIN next_pedido_detalhe dobs
+                  ON ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(dobs.codvenda, ''), '0')
                 {where}
                 GROUP BY v.codvenda
-                ORDER BY MIN(v.data) DESC NULLS LAST, v.codvenda DESC
+            """
+            params_lista = list(params)
+            if termo:
+                condicao_det, params_det = _condicoes_obs_detalhe(termo)
+                where_det = " AND (" + condicao_det
+                if termo.isdigit():
+                    where_det += " OR ltrim(d.codvenda, '0') = ?"
+                    params_det.append(str(int(termo)))
+                else:
+                    where_det += " OR d.codvenda = ?"
+                    params_det.append(termo)
+                where_det += ")"
+                sql_pedidos = f"""
+                    SELECT codigo, data, pessoa, situacao, itens, valor, observacao FROM (
+                        {sql_pedidos}
+                        UNION ALL
+                        SELECT d.codvenda, d.data,
+                               COALESCE((SELECT o.cliente FROM next_orcamento o WHERE o.numero = d.codorcamento LIMIT 1), ''),
+                               '', 0, d.valor_total, d.observacoes
+                        FROM next_pedido_detalhe d
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM next_venda_item v
+                            WHERE ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(d.codvenda, ''), '0')
+                        )
+                        {where_det}
+                    ) docs
+                """
+                params_lista.extend(params_det)
+            lista = query(
+                f"""
+                {sql_pedidos}
+                ORDER BY data DESC NULLS LAST, codigo DESC
                 LIMIT {limite}
                 """,
-                tuple(params),
+                tuple(params_lista),
             )
             pessoa = "Cliente"
         elif ativa == "orcamento":
             garantir_orcamento_item()
+            garantir_pedido_detalhe()
             where, params = _where_doc(termo, "o.numero", ["o.cliente"])
             if termo:
                 where += " OR EXISTS (SELECT 1 FROM next_orcamento_item i JOIN next_produto p ON p.codigo = i.codproduto WHERE i.codorcamento = o.numero AND " + comparar_busca("p.descricao") + ")"
                 params.append(like(termo))
+                sql_obs, params_obs = _sql_obs_detalhe(_liga_obs_orcamento(), termo)
+                where += " OR " + sql_obs
+                params.extend(params_obs)
             lista = query(
                 f"""
                 SELECT o.numero AS codigo, o.emissao AS data, o.cliente AS pessoa, o.status AS situacao,
                        (SELECT COUNT(*) FROM next_orcamento_item i WHERE i.codorcamento = o.numero) AS itens,
-                       o.valor AS valor
+                       o.valor AS valor,
+                       (SELECT d.observacoes
+                        FROM next_pedido_detalhe d
+                        WHERE {_liga_obs_orcamento()}
+                        ORDER BY CASE WHEN TRIM(COALESCE(d.observacoes, '')) <> '' THEN 0 ELSE 1 END, d.codvenda
+                        LIMIT 1) AS observacao
                 FROM next_orcamento o
                 {where}
                 ORDER BY o.emissao DESC NULLS LAST, o.numero DESC
@@ -11894,12 +12338,25 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
             )
             pessoa = "Fornecedor"
         else:
-            where, params = _where_doc(termo, "o.codigo", ["o.cliente", "o.veiculo", "o.funcionario"])
+            garantir_os_detalhe()
+            garantir_pedido_detalhe()
+            where, params = _where_doc(
+                termo,
+                "o.codigo",
+                ["o.cliente", "o.veiculo", "o.funcionario", "o.observacoes", "o.problema", "o.entrada"],
+            )
+            if termo:
+                sql_obs, params_obs = _sql_obs_detalhe(
+                    "ltrim(COALESCE(d.codos, ''), '0') = ltrim(COALESCE(o.codigo, ''), '0')",
+                    termo,
+                )
+                where += " OR " + sql_obs
+                params.extend(params_obs)
             lista = query(
                 f"""
                 SELECT o.codigo AS codigo, o.emissao AS data, o.cliente AS pessoa, o.status AS situacao,
                        CASE WHEN COALESCE(o.total_produtos, 0) > 0 THEN 1 ELSE 0 END AS itens,
-                       o.total AS valor
+                       o.total AS valor, o.observacoes AS observacao
                 FROM next_os o
                 {where}
                 ORDER BY o.emissao DESC NULLS LAST, o.codigo DESC
@@ -11914,8 +12371,13 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
     if lista.empty and ativa == "pedido" and termo.isdigit():
         st.info(f"Não há pedido {int(termo)} na carga de vendas do NeXT.")
         return
-    st.caption("Os mais recentes aparecem primeiro. Abrir entra no documento, nas peças e nos eventos.")
+    st.caption(
+        "Os mais recentes aparecem primeiro. "
+        "A pesquisa acha o pedido e o orçamento pela observação, inclusive placa e O.S. anotadas nela. "
+        "Abrir entra no documento. Imprimir gera a via de pedido, orçamento ou O.S."
+    )
     _grade_documentos(lista, pessoa)
+    _executar_impressao_cruz()
     if mostrar_dialogo_baixa():
         pass
     elif st.session_state.get("cruz_doc_id"):
@@ -11949,6 +12411,7 @@ def menus_next(administrador: bool) -> list[tuple[str, list[tuple[str, str]]]]:
             [
                 ("os", "Ordens de serviço"),
                 ("os_abertas", "Ordens em aberto"),
+                ("os", "Impressão de ordens de serviço"),
             ],
         ),
         (
@@ -11957,10 +12420,10 @@ def menus_next(administrador: bool) -> list[tuple[str, list[tuple[str, str]]]]:
                 ("orcamento", "Orçamento"),
                 ("sem:orcamento_rapido", "Orçamento rápido"),
                 ("orcamento", "Consulta Orçamentos / Relatórios"),
-                ("sem:impressao_orcamento", "Impressão de orçamentos"),
+                ("orcamento", "Impressão de orçamentos"),
                 ("pedido", "Pedido de venda"),
                 ("pedido", "Consulta Pedidos / Relatórios"),
-                ("sem:impressao_pedido", "Impressão de pedidos"),
+                ("pedido", "Impressão de pedidos"),
                 ("sem:devolucao", "Devolução parcial de produtos"),
                 ("receber", "Faturamento (Contas a receber)"),
                 ("sem:comissao", "Comissões e fechamento de caixa"),
