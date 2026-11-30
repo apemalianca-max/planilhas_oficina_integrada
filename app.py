@@ -3910,6 +3910,25 @@ def garantir_usuarios() -> None:
                 """
             )
         )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS painel_sessao (
+                    token_hash text PRIMARY KEY,
+                    usuario_id bigint NOT NULL,
+                    visto_em timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS painel_sessao_usuario
+                ON painel_sessao (usuario_id)
+                """
+            )
+        )
 
 
 def _host_local(host: str) -> bool:
@@ -4237,6 +4256,100 @@ def listar_log(limite: int = 400) -> pd.DataFrame:
 SEGUNDOS_ONLINE = 120
 
 
+DIAS_SESSAO = 7
+COOKIE_SESSAO = "painel_sessao"
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _definir_cookie_sessao(token: str | None) -> None:
+    seguro = "; Secure" if str(st.context.url or "").startswith("https://") else ""
+    if token:
+        valor = f"{COOKIE_SESSAO}={token}; Path=/; Max-Age={DIAS_SESSAO * 86400}; SameSite=Lax{seguro}"
+    else:
+        valor = f"{COOKIE_SESSAO}=; Path=/; Max-Age=0; SameSite=Lax{seguro}"
+    st.html(
+        f"<script>document.cookie = {json.dumps(valor)};</script>",
+        unsafe_allow_javascript=True,
+    )
+
+
+def abrir_sessao_duravel(usuario: dict) -> None:
+    token = secrets.token_urlsafe(32)
+    with engine().begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO painel_sessao (token_hash, usuario_id, visto_em)
+                VALUES (:token_hash, :usuario_id, now())
+                """
+            ),
+            {"token_hash": _hash_token(token), "usuario_id": int(usuario["id"])},
+        )
+    st.session_state.token_sessao = token
+    st.session_state.cookie_gravado_em = 0
+
+
+def _apagar_sessao_duravel() -> None:
+    token = st.session_state.get("token_sessao")
+    if not token:
+        return
+    with engine().begin() as conn:
+        conn.execute(
+            text("DELETE FROM painel_sessao WHERE token_hash = :token_hash"),
+            {"token_hash": _hash_token(str(token))},
+        )
+
+
+def restaurar_sessao_duravel() -> None:
+    try:
+        token = str(st.context.cookies.get(COOKIE_SESSAO, "") or "")
+    except Exception:
+        return
+    if len(token) < 20:
+        return
+    with engine().begin() as conn:
+        conn.execute(
+            text("DELETE FROM painel_sessao WHERE visto_em < now() - (:dias * interval '1 day')"),
+            {"dias": DIAS_SESSAO},
+        )
+        linha = conn.execute(
+            text(
+                """
+                UPDATE painel_sessao
+                SET visto_em = now()
+                WHERE token_hash = :token_hash
+                  AND visto_em >= now() - (:dias * interval '1 day')
+                RETURNING usuario_id
+                """
+            ),
+            {"token_hash": _hash_token(token), "dias": DIAS_SESSAO},
+        ).first()
+    if linha is None:
+        st.session_state.encerrar_cookie = True
+        return
+    usuario = usuario_sessao(int(linha[0]))
+    if usuario is None:
+        st.session_state.encerrar_cookie = True
+        return
+    st.session_state.usuario = usuario
+    st.session_state.token_sessao = token
+    st.session_state.cookie_gravado_em = 0
+
+
+def manter_cookie_sessao() -> None:
+    token = st.session_state.get("token_sessao")
+    if not token:
+        return
+    agora = datetime.now().timestamp()
+    if st.session_state.get("cookie_gravado_em", 0) + 12 * 3600 > agora:
+        return
+    _definir_cookie_sessao(str(token))
+    st.session_state.cookie_gravado_em = agora
+
+
 def id_sessao() -> str:
     sessao = st.session_state.get("sessao_id")
     if not sessao:
@@ -4332,6 +4445,19 @@ def pulso_presenca() -> None:
         return
     try:
         marcar_presenca(int(usuario["id"]))
+        token = st.session_state.get("token_sessao")
+        if token:
+            with engine().begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE painel_sessao
+                        SET visto_em = now()
+                        WHERE token_hash = :token_hash
+                        """
+                    ),
+                    {"token_hash": _hash_token(str(token))},
+                )
     except Exception:
         return
     st.session_state.pulso_em = agora
@@ -4377,7 +4503,10 @@ def encerrar_sessao() -> None:
     if usuario:
         registrar_log("Saída", f"Saiu do painel {texto_link_acesso()}.", usuario=usuario)
     desconectar_sessao()
+    _apagar_sessao_duravel()
+    st.session_state.encerrar_cookie = True
     st.session_state.pop("usuario", None)
+    st.session_state.pop("token_sessao", None)
     st.session_state.pop("modulo", None)
     st.rerun()
 
@@ -5015,6 +5144,8 @@ def tela_reposicao_estoque(interno: bool = False) -> None:
 
 
 def tela_acesso() -> None:
+    if st.session_state.pop("encerrar_cookie", False):
+        _definir_cookie_sessao(None)
     estilo_login()
     _, centro, _ = st.columns([1, 1.2, 1])
     with centro:
@@ -5049,6 +5180,7 @@ def tela_acesso() -> None:
                 )
                 registrar_log("Acesso", f"Entrou no painel {texto_link_acesso()}.", usuario=usuario)
                 st.session_state.usuario = usuario
+                abrir_sessao_duravel(usuario)
                 st.rerun()
             atalho_reposicao_login()
             return
@@ -5070,6 +5202,7 @@ def tela_acesso() -> None:
                 return
             registrar_log("Acesso", f"Entrou no painel {texto_link_acesso()}.", usuario=usuario)
             st.session_state.usuario = usuario
+            abrir_sessao_duravel(usuario)
             st.rerun()
         atalho_reposicao_login()
 
@@ -8250,7 +8383,64 @@ def _preparar_baixa_next(conta_id: int, linha: pd.Series, reabrir: bool) -> None
     st.session_state[f"nx_obs_{conta_id}"] = obs
     st.session_state[f"nx_pago_{conta_id}"] = float(valor_banco(linha["valor_pago"]) if reabrir else 0.0)
     st.session_state[f"nx_data_{conta_id}"] = data_iso(linha["dt_pagamento"]) if reabrir else None
+    st.session_state[f"nx_valor_{conta_id}"] = float(valor_banco(linha["valor"]))
     st.session_state.next_baixa_init = conta_id
+
+
+def _valor_divida_next(linha: pd.Series, conta_id: int) -> float:
+    if _conta_a_pagar(linha):
+        chave = f"nx_valor_{conta_id}"
+        if chave in st.session_state:
+            return round(valor_banco(st.session_state.get(chave)), 2)
+    return round(valor_banco(linha["valor"]), 2)
+
+
+def _gravar_valor_pagar(conta_id: int) -> None:
+    valor = round(valor_banco(st.session_state.get(f"nx_valor_{conta_id}")), 2)
+    if valor < 0:
+        return
+    with engine().begin() as conn:
+        antes = conn.execute(
+            text(
+                """
+                SELECT codigo, nome, tipo, valor_liquido
+                FROM next_lancamento
+                WHERE id = :id
+                """
+            ),
+            {"id": int(conta_id)},
+        ).mappings().first()
+        if antes is None or str(antes["tipo"] or "").strip().casefold() != "pagar":
+            return
+        anterior = round(float(antes["valor_liquido"] or 0), 2)
+        if abs(anterior - valor) < 0.005:
+            return
+        codigo = texto_banco(antes["codigo"]) or str(int(conta_id))
+        registrar_alteracoes(
+            "baixa_next",
+            codigo,
+            {"valor_liquido": anterior},
+            {"valor_liquido": valor},
+            conn,
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE next_lancamento
+                SET valor_liquido = :valor
+                WHERE id = :id AND tipo = 'pagar'
+                """
+            ),
+            {"valor": valor, "id": int(conta_id)},
+        )
+        nome = texto_banco(antes["nome"]) or "sem nome"
+        registrar_log(
+            "Alteração",
+            f"Código {codigo}, {nome}: valor da dívida de contas a pagar alterado de {brl(anterior)} para {brl(valor)}.",
+            modulo=MODULO_PV,
+            conn=conn,
+        )
+    st.cache_data.clear()
 
 
 def _totais_next(linha: pd.Series, conta_id: int, reabrir: bool) -> tuple[float, float, float, float]:
@@ -8259,7 +8449,7 @@ def _totais_next(linha: pd.Series, conta_id: int, reabrir: bool) -> tuple[float,
     pago_campo = valor_banco(st.session_state.get(f"nx_pago_{conta_id}"))
     ja_pago = valor_banco(linha["valor_pago"])
     pago_total = pago_campo if reabrir else round(ja_pago + pago_campo, 2)
-    devido = round(valor_banco(linha["valor"]) + juros + multa, 2)
+    devido = round(_valor_divida_next(linha, conta_id) + juros + multa, 2)
     return juros, multa, pago_total, devido
 
 
@@ -8355,6 +8545,8 @@ def gravar_next_baixa(
 
 
 def _salvar_baixa_next(linha: pd.Series, conta_id: int, reabrir: bool, quitar: bool) -> None:
+    if _conta_a_pagar(linha):
+        _gravar_valor_pagar(conta_id)
     juros, multa, pago_total, devido = _totais_next(linha, conta_id, reabrir)
     pago_campo = valor_banco(st.session_state.get(f"nx_pago_{conta_id}"))
     quando = data_iso(st.session_state.get(f"nx_data_{conta_id}"))
@@ -8398,7 +8590,7 @@ def _salvar_baixa_next(linha: pd.Series, conta_id: int, reabrir: bool, quitar: b
     st.rerun()
 
 
-def _ficha_next(linha: pd.Series, dias: int | None, *, mostrar_baixa: bool = False) -> None:
+def _ficha_next(linha: pd.Series, dias: int | None, *, mostrar_baixa: bool = False, ocultar_valor: bool = False) -> None:
     juros = valor_banco(linha.get("juros"))
     multa = valor_banco(linha.get("multa"))
     valor = valor_banco(linha["valor"])
@@ -8409,9 +8601,10 @@ def _ficha_next(linha: pd.Series, dias: int | None, *, mostrar_baixa: bool = Fal
         ("Parcela", texto_limpo(linha["parcela"]) or "—"),
         ("Vencimento", data_br(linha["vencimento"]) or "—"),
         ("Dias vencidos", str(dias) if dias else "—"),
-        ("Valor original", brl(valor)),
-        ("Já pago", brl(linha["valor_pago"])),
     ]
+    if not ocultar_valor:
+        pares.append(("Valor original", brl(valor)))
+    pares.append(("Já pago", brl(linha["valor_pago"])))
     if mostrar_baixa:
         obs, _, _ = separar_obs_encargos(texto_banco(linha["obs_conta"]))
         pares.extend(
@@ -8470,11 +8663,24 @@ def dialogo_baixa_next() -> None:
         return
     if reabrir:
         st.subheader("Reabrir baixa")
-    _ficha_next(linha, dias, mostrar_baixa=reabrir)
-    liberado = indagar_edicao("baixa_next", str(conta_id), "esta baixa")
-    saldo = round(max(0.0, valor_banco(linha["valor"]) - valor_banco(linha["valor_pago"])), 2)
-    base_legal = valor_banco(linha["valor"]) if reabrir else saldo
     pagar = _conta_a_pagar(linha)
+    _ficha_next(linha, dias, mostrar_baixa=reabrir, ocultar_valor=pagar)
+    liberado = indagar_edicao("baixa_next", str(conta_id), "esta baixa")
+    if pagar:
+        st.number_input(
+            "Valor da dívida",
+            min_value=0.0,
+            step=0.01,
+            format="%.2f",
+            key=f"nx_valor_{conta_id}",
+            on_change=_gravar_valor_pagar,
+            args=(int(conta_id),),
+            disabled=not liberado,
+            help="DAS, GPS e outros encargos mudam de valor. A alteração é gravada ao sair do campo.",
+        )
+        st.caption("DAS, GPS e outros valores que mudam podem ser corrigidos aqui. A alteração vale só para esta conta a pagar.")
+    saldo = round(max(0.0, _valor_divida_next(linha, int(conta_id)) - valor_banco(linha["valor_pago"])), 2)
+    base_legal = _valor_divida_next(linha, int(conta_id)) if reabrir else saldo
     if pagar:
         _, multa_lei = encargos_legais(base_legal, dias)
         st.caption(
@@ -12504,12 +12710,18 @@ def main() -> None:
             st.session_state.usuario_verificado_em = agora
             if usuario is None:
                 desconectar_sessao()
+                _apagar_sessao_duravel()
+                st.session_state.encerrar_cookie = True
                 st.session_state.pop("usuario", None)
+                st.session_state.pop("token_sessao", None)
             else:
                 st.session_state.usuario = usuario
     if "usuario" not in st.session_state:
+        restaurar_sessao_duravel()
+    if "usuario" not in st.session_state:
         tela_acesso()
         return
+    manter_cookie_sessao()
     pulso_presenca()
     if st.session_state.usuario.get("trocar_senha"):
         tela_trocar_senha()
