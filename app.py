@@ -4273,7 +4273,7 @@ def listar_log(limite: int = 400) -> pd.DataFrame:
 SEGUNDOS_ONLINE = 120
 
 
-DIAS_SESSAO = 7
+HORAS_INATIVIDADE = 2
 COOKIE_SESSAO = "painel_sessao"
 
 
@@ -4284,7 +4284,7 @@ def _hash_token(token: str) -> str:
 def _definir_cookie_sessao(token: str | None) -> None:
     seguro = "; Secure" if str(st.context.url or "").startswith("https://") else ""
     if token:
-        valor = f"{COOKIE_SESSAO}={token}; Path=/; Max-Age={DIAS_SESSAO * 86400}; SameSite=Lax{seguro}"
+        valor = f"{COOKIE_SESSAO}={token}; Path=/; Max-Age={HORAS_INATIVIDADE * 3600}; SameSite=Lax{seguro}"
     else:
         valor = f"{COOKIE_SESSAO}=; Path=/; Max-Age=0; SameSite=Lax{seguro}"
     st.html(
@@ -4356,10 +4356,10 @@ def restaurar_sessao_duravel() -> None:
                 text(
                     """
                     DELETE FROM painel_sessao
-                    WHERE COALESCE(criado_em, visto_em) < now() - (:dias * interval '1 day')
+                    WHERE visto_em < now() - (:horas * interval '1 hour')
                     """
                 ),
-                {"dias": DIAS_SESSAO},
+                {"horas": HORAS_INATIVIDADE},
             )
             linha = conn.execute(
                 text(
@@ -4367,11 +4367,11 @@ def restaurar_sessao_duravel() -> None:
                     UPDATE painel_sessao
                     SET visto_em = now()
                     WHERE token_hash = :token_hash
-                      AND COALESCE(criado_em, visto_em) >= now() - (:dias * interval '1 day')
+                      AND visto_em >= now() - (:horas * interval '1 hour')
                     RETURNING usuario_id
                     """
                 ),
-                {"token_hash": _hash_token(token), "dias": DIAS_SESSAO},
+                {"token_hash": _hash_token(token), "horas": HORAS_INATIVIDADE},
             ).first()
     except Exception:
         return
@@ -4388,6 +4388,29 @@ def restaurar_sessao_duravel() -> None:
     st.session_state.token_sessao = token
     st.session_state.cookie_gravado_em = 0
     _publicar_token_na_url(token)
+
+
+def renovar_atividade() -> bool:
+    token = st.session_state.get("token_sessao")
+    if not token:
+        return False
+    try:
+        with engine().begin() as conn:
+            linha = conn.execute(
+                text(
+                    """
+                    UPDATE painel_sessao
+                    SET visto_em = now()
+                    WHERE token_hash = :token_hash
+                      AND visto_em >= now() - (:horas * interval '1 hour')
+                    RETURNING usuario_id
+                    """
+                ),
+                {"token_hash": _hash_token(str(token)), "horas": HORAS_INATIVIDADE},
+            ).first()
+    except Exception:
+        return True
+    return linha is not None
 
 
 def manter_cookie_sessao() -> None:
@@ -4494,19 +4517,6 @@ def pulso_presenca() -> None:
         return
     try:
         marcar_presenca(int(usuario["id"]))
-        token = st.session_state.get("token_sessao")
-        if token:
-            with engine().begin() as conn:
-                conn.execute(
-                    text(
-                        """
-                        UPDATE painel_sessao
-                        SET visto_em = now()
-                        WHERE token_hash = :token_hash
-                        """
-                    ),
-                    {"token_hash": _hash_token(str(token))},
-                )
     except Exception:
         return
     st.session_state.pulso_em = agora
@@ -13216,6 +13226,8 @@ def main() -> None:
         st.title(TITULO)
         st.error(f"Não foi possível conectar ao Supabase. {exc}")
         st.stop()
+    if "usuario" in st.session_state and not renovar_atividade():
+        encerrar_sessao()
     if "usuario" in st.session_state:
         agora = datetime.now().timestamp()
         if st.session_state.get("usuario_verificado_em", 0) + 30 <= agora:
