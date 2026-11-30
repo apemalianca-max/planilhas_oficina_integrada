@@ -3929,6 +3929,23 @@ def garantir_usuarios() -> None:
                 """
             )
         )
+        conn.execute(
+            text(
+                """
+                ALTER TABLE painel_sessao
+                ADD COLUMN IF NOT EXISTS criado_em timestamptz DEFAULT now()
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE painel_sessao
+                SET criado_em = visto_em
+                WHERE criado_em IS NULL
+                """
+            )
+        )
 
 
 def _host_local(host: str) -> bool:
@@ -4276,20 +4293,46 @@ def _definir_cookie_sessao(token: str | None) -> None:
     )
 
 
+def _token_do_cookie() -> str:
+    try:
+        return str(st.context.cookies[COOKIE_SESSAO] or "").strip()
+    except Exception:
+        return ""
+
+
+def _token_da_url() -> str:
+    valor = st.query_params.get("sessao", "")
+    if isinstance(valor, (list, tuple)):
+        valor = valor[0] if valor else ""
+    return str(valor or "").strip()
+
+
+def _publicar_token_na_url(token: str) -> None:
+    if _token_da_url() == token:
+        return
+    st.query_params["sessao"] = token
+
+
+def _limpar_token_da_url() -> None:
+    if "sessao" in st.query_params:
+        del st.query_params["sessao"]
+
+
 def abrir_sessao_duravel(usuario: dict) -> None:
     token = secrets.token_urlsafe(32)
     with engine().begin() as conn:
         conn.execute(
             text(
                 """
-                INSERT INTO painel_sessao (token_hash, usuario_id, visto_em)
-                VALUES (:token_hash, :usuario_id, now())
+                INSERT INTO painel_sessao (token_hash, usuario_id, visto_em, criado_em)
+                VALUES (:token_hash, :usuario_id, now(), now())
                 """
             ),
             {"token_hash": _hash_token(token), "usuario_id": int(usuario["id"])},
         )
     st.session_state.token_sessao = token
     st.session_state.cookie_gravado_em = 0
+    _publicar_token_na_url(token)
 
 
 def _apagar_sessao_duravel() -> None:
@@ -4304,50 +4347,56 @@ def _apagar_sessao_duravel() -> None:
 
 
 def restaurar_sessao_duravel() -> None:
-    try:
-        token = str(st.context.cookies.get(COOKIE_SESSAO, "") or "")
-    except Exception:
-        return
+    token = _token_do_cookie() or _token_da_url()
     if len(token) < 20:
         return
-    with engine().begin() as conn:
-        conn.execute(
-            text("DELETE FROM painel_sessao WHERE visto_em < now() - (:dias * interval '1 day')"),
-            {"dias": DIAS_SESSAO},
-        )
-        linha = conn.execute(
-            text(
-                """
-                UPDATE painel_sessao
-                SET visto_em = now()
-                WHERE token_hash = :token_hash
-                  AND visto_em >= now() - (:dias * interval '1 day')
-                RETURNING usuario_id
-                """
-            ),
-            {"token_hash": _hash_token(token), "dias": DIAS_SESSAO},
-        ).first()
+    try:
+        with engine().begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    DELETE FROM painel_sessao
+                    WHERE COALESCE(criado_em, visto_em) < now() - (:dias * interval '1 day')
+                    """
+                ),
+                {"dias": DIAS_SESSAO},
+            )
+            linha = conn.execute(
+                text(
+                    """
+                    UPDATE painel_sessao
+                    SET visto_em = now()
+                    WHERE token_hash = :token_hash
+                      AND COALESCE(criado_em, visto_em) >= now() - (:dias * interval '1 day')
+                    RETURNING usuario_id
+                    """
+                ),
+                {"token_hash": _hash_token(token), "dias": DIAS_SESSAO},
+            ).first()
+    except Exception:
+        return
     if linha is None:
         st.session_state.encerrar_cookie = True
+        _limpar_token_da_url()
         return
     usuario = usuario_sessao(int(linha[0]))
     if usuario is None:
         st.session_state.encerrar_cookie = True
+        _limpar_token_da_url()
         return
     st.session_state.usuario = usuario
     st.session_state.token_sessao = token
     st.session_state.cookie_gravado_em = 0
+    _publicar_token_na_url(token)
 
 
 def manter_cookie_sessao() -> None:
     token = st.session_state.get("token_sessao")
     if not token:
         return
-    agora = datetime.now().timestamp()
-    if st.session_state.get("cookie_gravado_em", 0) + 12 * 3600 > agora:
-        return
+    _publicar_token_na_url(str(token))
     _definir_cookie_sessao(str(token))
-    st.session_state.cookie_gravado_em = agora
+    st.session_state.cookie_gravado_em = datetime.now().timestamp()
 
 
 def id_sessao() -> str:
@@ -4508,6 +4557,7 @@ def encerrar_sessao() -> None:
     st.session_state.pop("usuario", None)
     st.session_state.pop("token_sessao", None)
     st.session_state.pop("modulo", None)
+    _limpar_token_da_url()
     st.rerun()
 
 
