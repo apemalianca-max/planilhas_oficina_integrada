@@ -4318,6 +4318,82 @@ def _limpar_token_da_url() -> None:
         del st.query_params["sessao"]
 
 
+_PAGINA_URL = ("mod", "tela", "menu", "rotulo", "produto", "doc", "docid", "aba", "osnum")
+
+
+def _param_url(nome: str) -> str:
+    valor = st.query_params.get(nome, "")
+    if isinstance(valor, (list, tuple)):
+        valor = valor[0] if valor else ""
+    return str(valor or "").strip()
+
+
+def restaurar_pagina() -> None:
+    if st.session_state.get("pagina_restaurada"):
+        return
+    st.session_state.pagina_restaurada = True
+    modulo = _param_url("mod")
+    if modulo in {"pv", "os"}:
+        st.session_state.modulo = modulo
+    tela = _param_url("tela")
+    if tela:
+        st.session_state.tela_next = tela
+    menu = _param_url("menu")
+    if menu:
+        st.session_state.menu_next_aberto = menu
+    rotulo = _param_url("rotulo")
+    if rotulo:
+        st.session_state.tela_next_rotulo = rotulo
+    produto = _param_url("produto")
+    if produto:
+        st.session_state.nx_produto_aberto = produto
+    documento = _param_url("doc")
+    docid = _param_url("docid")
+    if documento and docid:
+        st.session_state.cruz_doc_tipo = documento
+        st.session_state.cruz_doc_id = docid
+        st.session_state.cruz_lista = documento
+    aba = _param_url("aba")
+    if aba:
+        st.session_state.aba = aba
+    osnum = numero_os(_param_url("osnum"))
+    if osnum is not None:
+        st.session_state.fin_os_perguntar = osnum
+        st.session_state.fin_os_aberta = osnum
+
+
+def publicar_pagina() -> None:
+    if _param_url("painel") == "reposicao":
+        return
+    os_aberta = st.session_state.get("fin_os_aberta")
+    if os_aberta is None:
+        os_aberta = st.session_state.get("fin_os_perguntar")
+    tela_atual = str(st.session_state.get("tela_next") or "")
+    desejado = {
+        "mod": str(st.session_state.get("modulo") or ""),
+        "tela": tela_atual,
+        "menu": str(st.session_state.get("menu_next_aberto") or ""),
+        "rotulo": str(st.session_state.get("tela_next_rotulo") or ""),
+        "produto": str(st.session_state.get("nx_produto_aberto") or "") if tela_atual == "produtos" else "",
+        "doc": str(st.session_state.get("cruz_doc_tipo") or "") if st.session_state.get("cruz_doc_id") else "",
+        "docid": str(st.session_state.get("cruz_doc_id") or ""),
+        "aba": str(st.session_state.get("aba") or ""),
+        "osnum": "" if os_aberta is None else str(os_aberta),
+    }
+    for chave, valor in desejado.items():
+        if valor:
+            if _param_url(chave) != valor:
+                st.query_params[chave] = valor
+        elif chave in st.query_params:
+            del st.query_params[chave]
+
+
+def _limpar_pagina_da_url() -> None:
+    for chave in _PAGINA_URL:
+        if chave in st.query_params:
+            del st.query_params[chave]
+
+
 def abrir_sessao_duravel(usuario: dict) -> None:
     token = secrets.token_urlsafe(32)
     with engine().begin() as conn:
@@ -4567,6 +4643,7 @@ def encerrar_sessao() -> None:
     st.session_state.pop("usuario", None)
     st.session_state.pop("token_sessao", None)
     st.session_state.pop("modulo", None)
+    _limpar_pagina_da_url()
     _limpar_token_da_url()
     st.rerun()
 
@@ -5617,8 +5694,9 @@ def tela_modulos() -> None:
             st.rerun()
         if st.button("Reposição  \nPEÇAS", key="mod_pedidos", type="primary", wrap=True):
             abrir_painel_pedidos()
-    if st.button("Sair", key="sair_modulos"):
-        encerrar_sessao()
+        if st.button("Sair", key="sair_modulos"):
+            encerrar_sessao()
+    publicar_pagina()
 
 
 PASTA_PLANILHAS_NEXT = Path(
@@ -12606,9 +12684,19 @@ def menu_next(usuario: dict) -> None:
         inicio_ativo = st.session_state.tela_next == "visao" and st.session_state.menu_next_aberto == "Início"
         if st.button("Início", key="menu_nx_inicio", type="primary" if inicio_ativo else "tertiary"):
             if st.session_state.tela_next != "visao" or st.session_state.menu_next_aberto != "Início":
+                fechar_produto()
                 st.session_state.tela_next = "visao"
                 st.session_state.menu_next_aberto = "Início"
                 st.session_state.tela_next_rotulo = "Início"
+                st.rerun()
+        produtos_ativo = (
+            st.session_state.tela_next == "produtos" and st.session_state.menu_next_aberto == "Produtos"
+        )
+        if st.button("Produtos", key="menu_nx_produtos", type="primary" if produtos_ativo else "tertiary"):
+            if not produtos_ativo:
+                st.session_state.tela_next = "produtos"
+                st.session_state.menu_next_aberto = "Produtos"
+                st.session_state.tela_next_rotulo = "Produtos"
                 st.rerun()
         for nome, itens in menus_next(bool(usuario.get("administrador"))):
             escolhido = st.menu_button(
@@ -12619,6 +12707,8 @@ def menu_next(usuario: dict) -> None:
             )
             if escolhido:
                 codigo = next(codigo for codigo, rotulo in itens if rotulo == escolhido)
+                if codigo != "produtos":
+                    fechar_produto()
                 st.session_state.tela_next = codigo
                 st.session_state.menu_next_aberto = nome
                 st.session_state.tela_next_rotulo = f"{nome} · {escolhido}"
@@ -12714,128 +12804,887 @@ def tela_pessoas(papel: str) -> None:
         painel_do_cliente(st.session_state.nx_pessoa_aberta, "cad", papel)
 
 
+_CAMPOS_BUSCA_PRODUTO = (
+    "codigo",
+    "descricao",
+    "cod_original",
+    "cod_fabricante",
+    "grupo",
+    "subgrupo",
+    "unidade",
+    "marca",
+    "ncm",
+    "local_estoque",
+)
+
+
+def _estrutura_produto() -> str:
+    partes = ", ".join(f"COALESCE(CAST(p.{campo} AS TEXT), '')" for campo in _CAMPOS_BUSCA_PRODUTO)
+    return f"concat_ws(' ', {partes}, COALESCE(a.aplicacao, ''))"
+
+
+_LIGA_APLICACAO_PRODUTO = """
+LEFT JOIN next_produto_aplicacao a
+  ON a.codigo = COALESCE(NULLIF(ltrim(trim(p.codigo), '0'), ''), trim(p.codigo))
+"""
+
+
+def _codigo_aplicacao(valor: str) -> str:
+    texto = (valor or "").strip()
+    if not texto or texto.casefold() == "codproduto":
+        return ""
+    if texto.endswith(".0") and texto[:-2].isdigit():
+        texto = texto[:-2]
+    if texto.isdigit():
+        return texto.lstrip("0") or "0"
+    return texto
+
+
+def sincronizar_aplicacao_produto() -> None:
+    if st.session_state.get("aplicacao_produto_ok"):
+        return
+    arquivo = PASTA_PLANILHAS_NEXT / "produtos - aplicação detalhada.xlsx"
+    marca = ""
+    if arquivo.is_file():
+        estado = arquivo.stat()
+        marca = f"{estado.st_mtime_ns}:{estado.st_size}"
+    with engine().begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS next_produto_aplicacao (
+                    codigo text PRIMARY KEY,
+                    aplicacao text NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS next_carga (
+                    nome text PRIMARY KEY,
+                    marca text NOT NULL,
+                    quando timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+        )
+        gravada = conn.execute(
+            text("SELECT marca FROM next_carga WHERE nome = 'aplicacao_produto'")
+        ).scalar()
+        if gravada == marca or not marca:
+            st.session_state.aplicacao_produto_ok = True
+            st.session_state.aplicacao_produto_erro = False
+            return
+    try:
+        linhas = ler_primeira_aba(arquivo.read_bytes())
+    except OSError:
+        st.session_state.aplicacao_produto_erro = True
+        st.session_state.aplicacao_produto_ok = True
+        return
+    registros: list[dict] = []
+    vistos: set[str] = set()
+    for linha in linhas[1:]:
+        if not linha:
+            continue
+        codigo = _codigo_aplicacao(linha[0] if linha else "")
+        texto = (linha[1] if len(linha) > 1 else "").strip()
+        if not codigo or not texto or codigo in vistos:
+            continue
+        vistos.add(codigo)
+        registros.append({"codigo": codigo, "aplicacao": texto})
+    if not registros:
+        st.session_state.aplicacao_produto_erro = True
+        st.session_state.aplicacao_produto_ok = True
+        return
+    with engine().begin() as conn:
+        conn.execute(text("DELETE FROM next_produto_aplicacao"))
+        comando = text(
+            """
+            INSERT INTO next_produto_aplicacao (codigo, aplicacao)
+            VALUES (:codigo, :aplicacao)
+            """
+        )
+        for inicio in range(0, len(registros), 400):
+            conn.execute(comando, registros[inicio : inicio + 400])
+        conn.execute(
+            text(
+                """
+                INSERT INTO next_carga (nome, marca)
+                VALUES ('aplicacao_produto', :marca)
+                ON CONFLICT (nome) DO UPDATE
+                SET marca = EXCLUDED.marca, quando = now()
+                """
+            ),
+            {"marca": marca},
+        )
+    st.session_state.aplicacao_produto_ok = True
+    st.session_state.aplicacao_produto_erro = False
+
+
+def _texto_ficha(valor) -> str:
+    return texto_limpo(valor) or "—"
+
+
+def _formatar_aplicacao(texto: str, descricao: str = "") -> str:
+    bruto = (texto or "").strip()
+    if not bruto or "\n" in bruto:
+        return bruto
+    bruto = re.sub(r"\s+(SUBSTITUIR\b)", r"\n\1", bruto, count=1)
+    nome = (descricao or "").strip()
+    if len(nome) >= 20:
+        marca = nome[:40]
+        posicao = bruto.rfind(marca)
+        if posicao > 0:
+            bruto = bruto[:posicao].rstrip() + "\n" + bruto[posicao:]
+    return bruto
+
+
+def _qtd_ficha(valor) -> str:
+    try:
+        if valor is None or pd.isna(valor):
+            return "—"
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return "—"
+    texto = f"{numero:,.3f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return texto
+
+
+def _mostrar_ficha(itens: list[tuple[str, str]]) -> None:
+    for inicio in range(0, len(itens), 4):
+        fatia = itens[inicio : inicio + 4]
+        colunas = st.columns(4)
+        for coluna, (rotulo, valor) in zip(colunas, fatia):
+            coluna.caption(rotulo)
+            coluna.text(valor or "—")
+
+
+def fechar_produto() -> None:
+    st.session_state.nx_produto_aberto = ""
+    st.session_state.nx_produto_editar = False
+    st.session_state.cruz_doc_id = None
+    st.session_state.cruz_doc_tipo = None
+
+
+def click_abrir_produto() -> None:
+    lista = st.session_state.get("nx_lista_produto") or "catalogo"
+    click = st.session_state.get(f"nx_click_produto_{lista}")
+    ids = list(st.session_state.get(f"nx_ids_produto_{lista}") or [])
+    if click is None:
+        return
+    try:
+        indice = click.row
+    except AttributeError:
+        indice = click["row"]
+    if isinstance(indice, int) and 0 <= indice < len(ids):
+        st.session_state.nx_produto_aberto = ids[indice]
+        st.session_state.nx_produto_editar = False
+
+
+def _produto_aberto() -> pd.DataFrame:
+    return query(
+        f"""
+        SELECT p.codigo, p.cod_original, p.cod_fabricante, p.descricao, p.marca, p.grupo,
+               p.subgrupo, p.ncm, p.unidade, p.local_estoque, p.estoque, p.estoque_minimo,
+               p.preco_compra, p.preco_venda, a.aplicacao
+        FROM next_produto p
+        {_LIGA_APLICACAO_PRODUTO}
+        WHERE p.codigo = ?
+        """,
+        (st.session_state.get("nx_produto_aberto") or "",),
+    )
+
+
+def _gravar_produto_aberto(item, descricao, marca, grupo, unidade, local, estoque, minimo, preco) -> None:
+    codigo = texto_banco(item.codigo)
+    with engine().begin() as conn:
+        conn.execute(
+            text(
+                """
+                UPDATE next_produto
+                SET descricao = :descricao,
+                    marca = :marca,
+                    grupo = :grupo,
+                    unidade = :unidade,
+                    local_estoque = :local,
+                    estoque = :estoque,
+                    estoque_minimo = :minimo,
+                    preco_venda = :preco
+                WHERE codigo = :codigo
+                """
+            ),
+            {
+                "descricao": texto_banco(descricao) or None,
+                "marca": texto_banco(marca) or None,
+                "grupo": texto_banco(grupo) or None,
+                "unidade": texto_banco(unidade) or None,
+                "local": texto_banco(local) or None,
+                "estoque": estoque,
+                "minimo": minimo,
+                "preco": preco,
+                "codigo": codigo,
+            },
+        )
+        registrar_alteracoes(
+            "produto",
+            codigo,
+            {
+                "descricao": item.descricao,
+                "marca": item.marca,
+                "grupo": item.grupo,
+                "unidade": item.unidade,
+                "local_estoque": item.local_estoque,
+                "estoque": item.estoque,
+                "estoque_minimo": item.estoque_minimo,
+                "preco_venda": item.preco_venda,
+            },
+            {
+                "descricao": descricao,
+                "marca": marca,
+                "grupo": grupo,
+                "unidade": unidade,
+                "local_estoque": local,
+                "estoque": estoque,
+                "estoque_minimo": minimo,
+                "preco_venda": preco,
+            },
+            conn,
+        )
+        registrar_log("Edição", f"Alterou o produto {codigo}.", modulo="NeXT", conn=conn)
+    st.cache_data.clear()
+    st.session_state.nx_produto_editar = False
+    st.toast("Produto gravado.")
+
+
+@st.dialog("Produto", width="large", on_dismiss=fechar_produto)
+def dialogo_produto() -> None:
+    frame = _produto_aberto()
+    if frame.empty:
+        st.warning("Este produto não está no cadastro.")
+        return
+    item = frame.iloc[0]
+    editando = bool(st.session_state.get("nx_produto_editar")) and usuario_admin()
+    descricao = texto_limpo(item.descricao) or "Produto sem descrição"
+    cabeca, acao = st.columns([5, 1], vertical_alignment="center")
+    cabeca.subheader(descricao)
+    if usuario_admin():
+        if editando:
+            if acao.button("Cancelar", key="cancelar_produto", width="stretch"):
+                st.session_state.nx_produto_editar = False
+                st.rerun()
+        elif acao.button("Editar", key="editar_produto", width="stretch"):
+            st.session_state.nx_produto_editar = True
+            st.rerun()
+    partes = [f"Código {_texto_ficha(item.codigo)}"]
+    if texto_limpo(item.marca):
+        partes.append(texto_limpo(item.marca))
+    if texto_limpo(item.grupo):
+        partes.append(texto_limpo(item.grupo))
+    st.caption(" · ".join(partes))
+    _mostrar_totais_produto(item)
+    with st.container(border=True):
+        st.markdown("**Dados do produto**")
+        if editando:
+            nova_descricao = st.text_area(
+                "Descrição",
+                value=texto_limpo(item.descricao),
+                key="prod_descricao",
+                height=90,
+            )
+            marca_col, grupo_col, unidade_col, local_col = st.columns(4)
+            nova_marca = marca_col.text_input("Marca", value=texto_limpo(item.marca), key="prod_marca")
+            novo_grupo = grupo_col.text_input("Grupo", value=texto_limpo(item.grupo), key="prod_grupo")
+            nova_unidade = unidade_col.text_input("Unidade", value=texto_limpo(item.unidade), key="prod_unidade")
+            novo_local = local_col.text_input(
+                "Localização", value=texto_limpo(item.local_estoque), key="prod_local"
+            )
+            _mostrar_ficha(
+                [
+                    ("Código", _texto_ficha(item.codigo)),
+                    ("Código original", _texto_ficha(item.cod_original)),
+                    ("Código do fabricante", _texto_ficha(item.cod_fabricante)),
+                    ("Subgrupo", _texto_ficha(item.subgrupo)),
+                    ("NCM", _texto_ficha(item.ncm)),
+                ]
+            )
+        else:
+            _mostrar_ficha(
+                [
+                    ("Código", _texto_ficha(item.codigo)),
+                    ("Código original", _texto_ficha(item.cod_original)),
+                    ("Código do fabricante", _texto_ficha(item.cod_fabricante)),
+                    ("Localização", _texto_ficha(item.local_estoque)),
+                    ("Marca", _texto_ficha(item.marca)),
+                    ("Grupo", _texto_ficha(item.grupo)),
+                    ("Subgrupo", _texto_ficha(item.subgrupo)),
+                    ("Unidade", _texto_ficha(item.unidade)),
+                    ("NCM", _texto_ficha(item.ncm)),
+                ]
+            )
+    compra = item.preco_compra
+    venda = item.preco_venda
+    margem = "—"
+    try:
+        if compra is not None and venda is not None and not pd.isna(compra) and not pd.isna(venda) and float(compra) > 0:
+            margem = f"{(float(venda) - float(compra)) / float(compra) * 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + "%"
+    except (TypeError, ValueError):
+        margem = "—"
+    with st.container(border=True):
+        st.markdown("**Estoque e preço**")
+        if editando:
+            est_col, min_col, preco_col = st.columns(3)
+            novo_estoque = est_col.number_input(
+                "Estoque",
+                value=None if item.estoque is None or pd.isna(item.estoque) else float(item.estoque),
+                format="%.3f",
+                key="prod_estoque",
+            )
+            novo_minimo = min_col.number_input(
+                "Estoque mínimo",
+                value=None if item.estoque_minimo is None or pd.isna(item.estoque_minimo) else float(item.estoque_minimo),
+                format="%.3f",
+                key="prod_minimo",
+            )
+            novo_preco = preco_col.number_input(
+                "Preço de venda",
+                value=None if item.preco_venda is None or pd.isna(item.preco_venda) else float(item.preco_venda),
+                format="%.2f",
+                step=0.01,
+                key="prod_preco",
+            )
+            _mostrar_ficha([("Preço de compra", brl(compra) if compra is not None and not pd.isna(compra) else "—"), ("Margem", margem)])
+            if st.button("Gravar", type="primary", key="gravar_produto_aberto"):
+                _gravar_produto_aberto(
+                    item,
+                    nova_descricao,
+                    nova_marca,
+                    novo_grupo,
+                    nova_unidade,
+                    novo_local,
+                    novo_estoque,
+                    novo_minimo,
+                    novo_preco,
+                )
+                st.rerun()
+        else:
+            _mostrar_ficha(
+                [
+                    ("Estoque", _qtd_ficha(item.estoque)),
+                    ("Estoque mínimo", _qtd_ficha(item.estoque_minimo)),
+                    ("Preço de compra", brl(compra) if compra is not None and not pd.isna(compra) else "—"),
+                    ("Preço de venda", brl(venda) if venda is not None and not pd.isna(venda) else "—"),
+                    ("Margem", margem),
+                ]
+            )
+    aplicacao = _formatar_aplicacao(
+        texto_limpo(item.aplicacao) if "aplicacao" in frame.columns else "",
+        texto_limpo(item.descricao),
+    )
+    with st.container(border=True):
+        st.markdown("**Aplicação / descrição detalhada**")
+        if aplicacao:
+            linhas = max(aplicacao.count("\n") + 1, len(aplicacao) // 90 + 1)
+            st.text_area(
+                "Aplicação / descrição detalhada",
+                value=aplicacao,
+                height=min(420, max(120, 28 + linhas * 24)),
+                disabled=True,
+                label_visibility="collapsed",
+                key=f"prod_aplicacao_{_chave_widget(item.codigo)}",
+            )
+        else:
+            st.caption("Não há aplicação detalhada para este código.")
+    _mostrar_historico_produto(item)
+
+
+def _norm_doc(valor) -> str:
+    texto = texto_limpo(valor)
+    if texto.isdigit():
+        return texto.lstrip("0") or "0"
+    return texto
+
+
+def _codigos_do_produto(item) -> list[str]:
+    codigos: list[str] = []
+    for campo in ("codigo", "cod_original", "cod_fabricante"):
+        texto = texto_limpo(getattr(item, campo, ""))
+        if texto and texto not in codigos:
+            codigos.append(texto)
+    return codigos
+
+
+def _filtro_codigos(campos: list[str], codigos: list[str]) -> tuple[str, list]:
+    if not codigos:
+        return "FALSE", []
+    partes: list[str] = []
+    params: list = []
+    for campo in campos:
+        for codigo in codigos:
+            partes.append(f"trim(COALESCE({campo}, '')) = ?")
+            params.append(codigo)
+            if codigo.isdigit():
+                partes.append(f"ltrim(trim(COALESCE({campo}, '')), '0') = ?")
+                params.append(codigo.lstrip("0") or "0")
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _consultar_movimento(sql: str, params: list) -> pd.DataFrame:
+    try:
+        return query(sql, tuple(params))
+    except Exception:
+        return pd.DataFrame()
+
+
+def _totais_produto(item) -> tuple[int, float, int, float]:
+    codigos = _codigos_do_produto(item)
+    if not codigos:
+        return 0, 0.0, 0, 0.0
+    filtro_venda, params_venda = _filtro_codigos(["v.cod_fabricante", "v.cod_original"], codigos)
+    vendas = _consultar_movimento(
+        f"""
+        SELECT COUNT(*) AS vezes,
+               COALESCE(SUM(COALESCE(v.quantidade, 0) * COALESCE(v.preco, 0)), 0) AS valor
+        FROM next_venda_item v
+        WHERE {filtro_venda}
+        """,
+        params_venda,
+    )
+    filtro_compra, params_compra = _filtro_codigos(["c.cod_fabricante", "c.cod_original"], codigos)
+    compras = _consultar_movimento(
+        f"""
+        SELECT COUNT(*) AS vezes,
+               COALESCE(SUM(COALESCE(c.quantidade, 0) * COALESCE(c.preco, 0)), 0) AS valor
+        FROM next_compra_item c
+        WHERE {filtro_compra}
+        """,
+        params_compra,
+    )
+
+    def ler(frame: pd.DataFrame) -> tuple[int, float]:
+        if frame.empty:
+            return 0, 0.0
+        return int(frame.iat[0, 0] or 0), float(frame.iat[0, 1] or 0)
+
+    vezes_venda, valor_venda = ler(vendas)
+    vezes_compra, valor_compra = ler(compras)
+    return vezes_venda, valor_venda, vezes_compra, valor_compra
+
+
+def _mostrar_totais_produto(item) -> None:
+    vezes_venda, valor_venda, vezes_compra, valor_compra = _totais_produto(item)
+    with st.container(border=True):
+        st.markdown("**Vendas e compras**")
+        vendido, valor_v, comprado, valor_c = st.columns(4)
+        vendido.metric("Vendido", f"{inteiro(vezes_venda)} vezes")
+        valor_v.metric("Valor de venda", brl(valor_venda))
+        comprado.metric("Comprado", f"{inteiro(vezes_compra)} vezes")
+        valor_c.metric("Valor de compra", brl(valor_compra))
+
+
+def _linha_movimento(data, movimento, quantidade, quem, os="", os_id="", pedido="", pedido_id="", orcamento="", orcamento_id="", nf="", nf_id="", nf_tipo="") -> dict:
+    return {
+        "data": data,
+        "movimento": movimento,
+        "quantidade": quantidade,
+        "quem": texto_limpo(quem),
+        "os": texto_limpo(os),
+        "os_id": texto_limpo(os_id or os),
+        "pedido": texto_limpo(pedido),
+        "pedido_id": texto_limpo(pedido_id or pedido),
+        "orcamento": texto_limpo(orcamento),
+        "orcamento_id": texto_limpo(orcamento_id or orcamento),
+        "nf": texto_limpo(nf),
+        "nf_id": texto_limpo(nf_id or nf),
+        "nf_tipo": nf_tipo,
+    }
+
+
+def _movimentos_produto(item) -> list[dict]:
+    codigos = _codigos_do_produto(item)
+    if not codigos:
+        return []
+    garantir_pedido_detalhe()
+    garantir_os_detalhe()
+    garantir_orcamento_item()
+    filtro_venda, params_venda = _filtro_codigos(["v.cod_fabricante", "v.cod_original"], codigos)
+    vendas = _consultar_movimento(
+        f"""
+        SELECT v.data, v.quantidade, v.cliente, v.codvenda,
+               d.codos, d.codorcamento,
+               n.codigo AS nf_codigo, n.nota AS nf_nota, n.orcamento AS nf_orcamento
+        FROM next_venda_item v
+        LEFT JOIN next_pedido_detalhe d
+          ON ltrim(trim(COALESCE(v.codvenda, '')), '0') = ltrim(trim(COALESCE(d.codvenda, '')), '0')
+        LEFT JOIN LATERAL (
+            SELECT codigo, nota, orcamento
+            FROM next_nf_saida
+            WHERE TRIM(COALESCE(v.nota, '')) <> ''
+              AND nota = v.nota
+            ORDER BY data DESC NULLS LAST
+            LIMIT 1
+        ) n ON TRUE
+        WHERE {filtro_venda}
+        ORDER BY v.data DESC NULLS LAST
+        LIMIT 200
+        """,
+        params_venda,
+    )
+    linhas: list[dict] = []
+    os_vistas: set[str] = set()
+    orc_vistos: set[str] = set()
+    for venda in vendas.itertuples(index=False):
+        os_num = texto_limpo(venda.codos)
+        orcamento = texto_limpo(venda.nf_orcamento) or texto_limpo(venda.codorcamento)
+        if os_num:
+            os_vistas.add(_norm_doc(os_num))
+        if orcamento:
+            orc_vistos.add(_norm_doc(orcamento))
+        nota = texto_limpo(venda.nf_nota)
+        linhas.append(
+            _linha_movimento(
+                venda.data,
+                "Saída",
+                venda.quantidade,
+                venda.cliente,
+                os=os_num,
+                pedido=venda.codvenda,
+                orcamento=orcamento,
+                nf=nota,
+                nf_id=venda.nf_codigo,
+                nf_tipo="saida" if texto_limpo(venda.nf_codigo) else "",
+            )
+        )
+    filtro_os, params_os = _filtro_codigos(["i.codproduto"], codigos)
+    ordens = _consultar_movimento(
+        f"""
+        SELECT o.emissao, i.quantidade, o.cliente, o.codigo AS os,
+               d.codvenda, d.codorcamento,
+               n.codigo AS nf_codigo, COALESCE(n.nota, d.nota_fiscal) AS nf_nota
+        FROM next_os_item i
+        JOIN next_os o
+          ON ltrim(trim(COALESCE(o.codigo, '')), '0') = ltrim(trim(COALESCE(i.codos, '')), '0')
+        LEFT JOIN next_pedido_detalhe d
+          ON ltrim(trim(COALESCE(d.codos, '')), '0') = ltrim(trim(COALESCE(o.codigo, '')), '0')
+        LEFT JOIN LATERAL (
+            SELECT codigo, nota
+            FROM next_nf_saida
+            WHERE TRIM(COALESCE(d.nota_fiscal, '')) <> ''
+              AND nota = d.nota_fiscal
+            ORDER BY data DESC NULLS LAST
+            LIMIT 1
+        ) n ON TRUE
+        WHERE {filtro_os}
+        ORDER BY o.emissao DESC NULLS LAST
+        LIMIT 200
+        """,
+        params_os,
+    )
+    for ordem in ordens.itertuples(index=False):
+        os_num = texto_limpo(ordem.os)
+        if not os_num or _norm_doc(os_num) in os_vistas:
+            continue
+        os_vistas.add(_norm_doc(os_num))
+        orcamento = texto_limpo(ordem.codorcamento)
+        if orcamento:
+            orc_vistos.add(_norm_doc(orcamento))
+        nota = texto_limpo(ordem.nf_nota)
+        linhas.append(
+            _linha_movimento(
+                ordem.emissao,
+                "Ordem de serviço",
+                ordem.quantidade,
+                ordem.cliente,
+                os=os_num,
+                pedido=ordem.codvenda,
+                orcamento=orcamento,
+                nf=nota,
+                nf_id=ordem.nf_codigo,
+                nf_tipo="saida" if texto_limpo(ordem.nf_codigo) else "",
+            )
+        )
+    filtro_orc, params_orc = _filtro_codigos(["i.codproduto"], codigos)
+    orcamentos = _consultar_movimento(
+        f"""
+        SELECT o.emissao, i.quantidade, o.cliente, o.numero,
+               n.codigo AS nf_codigo, n.nota AS nf_nota
+        FROM next_orcamento_item i
+        JOIN next_orcamento o ON o.numero = i.codorcamento
+        LEFT JOIN LATERAL (
+            SELECT codigo, nota
+            FROM next_nf_saida
+            WHERE orcamento = o.numero
+            ORDER BY data DESC NULLS LAST
+            LIMIT 1
+        ) n ON TRUE
+        WHERE {filtro_orc}
+        ORDER BY o.emissao DESC NULLS LAST
+        LIMIT 200
+        """,
+        params_orc,
+    )
+    for orcamento in orcamentos.itertuples(index=False):
+        numero = texto_limpo(orcamento.numero)
+        if not numero or _norm_doc(numero) in orc_vistos:
+            continue
+        orc_vistos.add(_norm_doc(numero))
+        nota = texto_limpo(orcamento.nf_nota)
+        linhas.append(
+            _linha_movimento(
+                orcamento.emissao,
+                "Orçamento",
+                orcamento.quantidade,
+                orcamento.cliente,
+                orcamento=numero,
+                nf=nota,
+                nf_id=orcamento.nf_codigo,
+                nf_tipo="saida" if texto_limpo(orcamento.nf_codigo) else "",
+            )
+        )
+    filtro_compra, params_compra = _filtro_codigos(["c.cod_fabricante", "c.cod_original"], codigos)
+    compras = _consultar_movimento(
+        f"""
+        SELECT c.data, c.quantidade, c.fornecedor, c.nota
+        FROM next_compra_item c
+        WHERE {filtro_compra}
+        ORDER BY c.data DESC NULLS LAST
+        LIMIT 200
+        """,
+        params_compra,
+    )
+    for compra in compras.itertuples(index=False):
+        nota = texto_limpo(compra.nota)
+        linhas.append(
+            _linha_movimento(
+                compra.data,
+                "Entrada",
+                compra.quantidade,
+                compra.fornecedor,
+                nf=nota,
+                nf_id=nota,
+                nf_tipo="entrada" if nota else "",
+            )
+        )
+    linhas.sort(
+        key=lambda linha: pd.to_datetime(linha["data"], errors="coerce")
+        if pd.notna(pd.to_datetime(linha["data"], errors="coerce"))
+        else pd.Timestamp.min,
+        reverse=True,
+    )
+    return linhas[:300]
+
+
+def click_hist_produto() -> None:
+    click = st.session_state.get("nx_click_hist_prod")
+    mapa = list(st.session_state.get("nx_hist_mapa") or [])
+    if click is None:
+        return
+    try:
+        indice = click.row
+        rotulo = str(click.label or "")
+    except AttributeError:
+        indice = click["row"]
+        rotulo = str(click.get("label") or "")
+    if not isinstance(indice, int) or not 0 <= indice < len(mapa) or not rotulo.strip():
+        return
+    item = mapa[indice]
+    if rotulo.startswith("O.S."):
+        tipo, codigo = "os", item.get("os")
+    elif rotulo.startswith("Pedido"):
+        tipo, codigo = "pedido", item.get("pedido")
+    elif rotulo.startswith("Orçamento"):
+        tipo, codigo = "orcamento", item.get("orcamento")
+    elif rotulo.startswith("NF entrada"):
+        tipo, codigo = "entrada", item.get("entrada")
+    elif rotulo.startswith("NF"):
+        tipo, codigo = "saida", item.get("saida")
+    else:
+        return
+    if not codigo:
+        return
+    if tipo == "os":
+        codigo = codigo_registrado("next_os", "codigo", codigo)
+    elif tipo == "orcamento":
+        codigo = codigo_registrado("next_orcamento", "numero", codigo)
+    elif tipo == "pedido":
+        codigo = codigo_venda_gravado(codigo)
+    if not codigo:
+        return
+    st.session_state.cruz_doc_tipo = tipo
+    st.session_state.cruz_doc_id = str(codigo)
+    st.session_state.cruz_lista = tipo
+    st.session_state.nx_os_da_conta = False
+    st.session_state.nx_pedido_da_conta = False
+
+
+def _mostrar_historico_produto(item) -> None:
+    with st.container(border=True):
+        st.markdown("**Histórico**")
+        st.caption(
+            "Saídas, entradas, ordens e orçamentos deste código. "
+            "A data é a do movimento. Abrir entra no documento completo."
+        )
+        linhas = _movimentos_produto(item)
+        if not linhas:
+            st.caption("Não há movimentação deste código nas planilhas carregadas.")
+            return
+        mapa = []
+        abrir = []
+        for linha in linhas:
+            acoes = []
+            destino = {}
+            if linha["os_id"]:
+                acoes.append(f"O.S. {linha['os'] or linha['os_id']}")
+                destino["os"] = linha["os_id"]
+            if linha["pedido_id"]:
+                acoes.append(f"Pedido {linha['pedido'] or linha['pedido_id']}")
+                destino["pedido"] = linha["pedido_id"]
+            if linha["orcamento_id"]:
+                acoes.append(f"Orçamento {linha['orcamento'] or linha['orcamento_id']}")
+                destino["orcamento"] = linha["orcamento_id"]
+            if linha["nf_id"] and linha["nf_tipo"] == "entrada":
+                acoes.append(f"NF entrada {linha['nf'] or linha['nf_id']}")
+                destino["entrada"] = linha["nf_id"]
+            elif linha["nf_id"] and linha["nf_tipo"] == "saida":
+                acoes.append(f"NF {linha['nf'] or linha['nf_id']}")
+                destino["saida"] = linha["nf_id"]
+            mapa.append(destino)
+            abrir.append(acoes or None)
+        st.session_state.nx_hist_mapa = mapa
+        grade = pd.DataFrame(
+            {
+                "Data": [data_br(linha["data"]) or "—" for linha in linhas],
+                "Movimento": [linha["movimento"] for linha in linhas],
+                "Qtde": [_qtd_ficha(linha["quantidade"]) for linha in linhas],
+                "Quem": [linha["quem"] or "—" for linha in linhas],
+                "O.S.": [linha["os"] or "—" for linha in linhas],
+                "Pedido": [linha["pedido"] or "—" for linha in linhas],
+                "Orçamento": [linha["orcamento"] or "—" for linha in linhas],
+                "NF": [linha["nf"] or "—" for linha in linhas],
+                "Abrir": abrir,
+            }
+        )
+        mostrar_planilha(
+            grade,
+            width="stretch",
+            hide_index=True,
+            height=min(480, max(180, 48 + len(grade) * 36)),
+            column_config={
+                "Abrir": st.column_config.ButtonColumn(
+                    "Abrir",
+                    type="primary",
+                    width="medium",
+                    on_click=click_hist_produto,
+                    key="nx_click_hist_prod",
+                )
+            },
+            alt="Histórico do produto",
+        )
+
+
+def _clausula_busca_produto(termo: str) -> tuple[str, list]:
+    """Cada palavra precisa aparecer em algum campo, em qualquer ordem."""
+    tokens = [parte for parte in re.split(r"[\s,;]+", sem_acento(termo).strip()) if parte][:12]
+    if not tokens:
+        return "", []
+    estrutura = _estrutura_produto()
+    clausulas: list[str] = []
+    params: list = []
+    for token in tokens:
+        compacto = _compacto_busca(token)
+        if len(compacto) >= 3:
+            clausulas.append("(" + comparar_busca(estrutura) + " OR " + comparar_compacto(estrutura) + ")")
+            params.extend([like(token), like(compacto)])
+        else:
+            clausulas.append(comparar_busca(estrutura))
+            params.append(like(token))
+    return " AND ".join(clausulas), params
+
+
 def tela_produtos(reposicao: bool = False) -> None:
     st.subheader("Produtos para reposição" if reposicao else "Produtos")
-    termo = st.text_input(
-        "Pesquisar produto",
-        placeholder="Descrição, código ou marca",
-        key="busca_reposicao" if reposicao else "busca_produto_next",
-    )
+    with st.container(border=True):
+        st.markdown("**Pesquisar produto**")
+        st.caption(
+            "Descrição, códigos, marca, grupo, NCM, local ou texto da aplicação. "
+            "As palavras podem estar em campos diferentes e em qualquer ordem."
+        )
+        termo = st.text_input(
+            "Pesquisar produto",
+            placeholder="Ex.: pastilha gol, PSL-134, 789123",
+            key="busca_reposicao" if reposicao else "busca_produto_next",
+            label_visibility="collapsed",
+        )
     params: list = []
     where = ["TRUE"]
+    if not st.session_state.get("aplicacao_produto_ok"):
+        with st.spinner("Carregando a aplicação detalhada dos produtos..."):
+            sincronizar_aplicacao_produto()
+    if st.session_state.get("aplicacao_produto_erro"):
+        st.caption("A planilha de aplicação está aberta em outro programa. Feche o arquivo e tente de novo.")
+        if st.button("Tentar de novo", key="retry_aplicacao_produto"):
+            st.session_state.aplicacao_produto_ok = False
+            st.session_state.aplicacao_produto_erro = False
+            st.rerun()
     if reposicao:
-        where.append("COALESCE(estoque, 0) < COALESCE(estoque_minimo, 0)")
-    if termo.strip():
-        campos = ["descricao", "codigo", "marca", "cod_fabricante"]
-        where.append("(" + " OR ".join(comparar_busca(campo) for campo in campos) + ")")
-        params.extend([like(termo)] * len(campos))
+        where.append("COALESCE(p.estoque, 0) < COALESCE(p.estoque_minimo, 0)")
+    clausula, params_busca = _clausula_busca_produto(termo)
+    if clausula:
+        where.append(clausula)
+        params.extend(params_busca)
     frame = query(
         f"""
-        SELECT codigo, descricao, marca, grupo, unidade, local_estoque,
-               estoque, estoque_minimo, preco_venda
-        FROM next_produto
+        SELECT p.codigo, p.cod_original, p.cod_fabricante, p.descricao, p.marca, p.grupo,
+               p.unidade, p.local_estoque, p.estoque, p.preco_venda
+        FROM next_produto p
+        {_LIGA_APLICACAO_PRODUTO}
         WHERE {" AND ".join(where)}
-        ORDER BY descricao
+        ORDER BY p.descricao
         LIMIT 1000
         """,
         tuple(params),
     )
-    liberado = indagar_edicao("produtos", "cadastro", "os produtos")
-    if not liberado:
-        visivel = frame.rename(
-            columns={
-                "codigo": "Código",
-                "descricao": "Descrição",
-                "marca": "Marca",
-                "grupo": "Grupo",
-                "unidade": "Unidade",
-                "local_estoque": "Local",
-                "estoque": "Estoque",
-                "estoque_minimo": "Mínimo",
-                "preco_venda": "Preço",
+    lista = "reposicao" if reposicao else "catalogo"
+    st.session_state.nx_lista_produto = lista
+    if frame.empty:
+        st.caption("Nenhum produto encontrado.")
+    else:
+        st.session_state[f"nx_ids_produto_{lista}"] = frame["codigo"].map(texto_limpo).tolist()
+        visivel = pd.DataFrame(
+            {
+                "Abrir": ["Abrir"] * len(frame),
+                "Código": frame["codigo"].map(_texto_ficha),
+                "Cód. fabricante": frame["cod_fabricante"].map(_texto_ficha),
+                "Descrição": frame["descricao"].map(_texto_ficha),
+                "Marca": frame["marca"].map(_texto_ficha),
+                "Local": frame["local_estoque"].map(_texto_ficha),
+                "Estoque": frame["estoque"],
+                "Preço": frame["preco_venda"],
             }
         )
-        grade_next(visivel, "Produtos", {"Preço"})
-        return
-    editado = st.data_editor(
-        frame,
-        width="stretch",
-        hide_index=True,
-        height=560,
-        row_height=ALTURA_LINHA_PLANILHA,
-        num_rows="fixed",
-        disabled=["codigo"],
-        column_config={
-            "codigo": st.column_config.TextColumn("Código"),
-            "descricao": st.column_config.TextColumn("Descrição"),
-            "marca": st.column_config.TextColumn("Marca"),
-            "grupo": st.column_config.TextColumn("Grupo"),
-            "unidade": st.column_config.TextColumn("Unidade"),
-            "local_estoque": st.column_config.TextColumn("Local"),
-            "estoque": st.column_config.NumberColumn("Estoque", format="%.3f"),
-            "estoque_minimo": st.column_config.NumberColumn("Mínimo", format="%.3f"),
-            "preco_venda": st.column_config.NumberColumn("Preço", format="R$ %.2f"),
-        },
-        key="editor_produtos",
-        alt="Produtos",
-    )
-    if st.button("Gravar alterações", type="primary", key="gravar_produtos"):
-        with engine().begin() as conn:
-            for item in editado.itertuples(index=False):
-                conn.execute(
-                    text(
-                        """
-                        UPDATE next_produto
-                        SET descricao = :descricao,
-                            marca = :marca,
-                            grupo = :grupo,
-                            unidade = :unidade,
-                            local_estoque = :local,
-                            estoque = :estoque,
-                            estoque_minimo = :minimo,
-                            preco_venda = :preco
-                        WHERE codigo = :codigo
-                        """
-                    ),
-                    {
-                        "descricao": texto_banco(item.descricao) or None,
-                        "marca": texto_banco(item.marca) or None,
-                        "grupo": texto_banco(item.grupo) or None,
-                        "unidade": texto_banco(item.unidade) or None,
-                        "local": texto_banco(item.local_estoque) or None,
-                        "estoque": None if pd.isna(item.estoque) else float(item.estoque),
-                        "minimo": None if pd.isna(item.estoque_minimo) else float(item.estoque_minimo),
-                        "preco": None if pd.isna(item.preco_venda) else float(item.preco_venda),
-                        "codigo": texto_banco(item.codigo),
-                    },
-                )
-            origem = {texto_banco(linha.codigo): linha for linha in frame.itertuples(index=False)}
-            colunas_prod = (
-                "descricao",
-                "marca",
-                "grupo",
-                "unidade",
-                "local_estoque",
-                "estoque",
-                "estoque_minimo",
-                "preco_venda",
-            )
-            for item in editado.itertuples(index=False):
-                codigo_item = texto_banco(item.codigo)
-                antigo = origem.get(codigo_item)
-                if antigo is None:
-                    continue
-                registrar_alteracoes(
-                    "produto",
-                    codigo_item,
-                    {coluna: getattr(antigo, coluna) for coluna in colunas_prod},
-                    {coluna: getattr(item, coluna) for coluna in colunas_prod},
-                    conn,
-                )
-            registrar_log("Edição", f"Alterou {len(editado)} produto(s).", modulo="NeXT", conn=conn)
-        st.cache_data.clear()
-        st.success("Produtos gravados.")
-        st.rerun()
+        mostrar_planilha(
+            visivel,
+            width="stretch",
+            hide_index=True,
+            height=560,
+            column_config={
+                "Abrir": st.column_config.ButtonColumn(
+                    "Abrir",
+                    type="primary",
+                    width="small",
+                    on_click=click_abrir_produto,
+                    key=f"nx_click_produto_{lista}",
+                ),
+                "Estoque": st.column_config.NumberColumn("Estoque", format="%.3f"),
+                "Preço": st.column_config.NumberColumn("Preço", format="R$ %.2f"),
+            },
+            alt="Produtos",
+        )
+    if st.session_state.get("nx_produto_aberto") and st.session_state.get("cruz_doc_id"):
+        dialogo_documento_cruz()
+    elif st.session_state.get("nx_produto_aberto"):
+        dialogo_produto()
 
 
 def tela_servicos() -> None:
@@ -13143,6 +13992,7 @@ def tela_pv() -> None:
     menu_next(usuario)
     mostrar_tela_next(str(st.session_state.get("tela_next") or "visao"))
     barra_rolagem_superior()
+    publicar_pagina()
 
 
 
@@ -13246,6 +14096,7 @@ def main() -> None:
     if "usuario" not in st.session_state:
         tela_acesso()
         return
+    restaurar_pagina()
     manter_cookie_sessao()
     pulso_presenca()
     if st.session_state.usuario.get("trocar_senha"):
@@ -13311,6 +14162,7 @@ def main() -> None:
     else:
         visao_geral()
     barra_rolagem_superior()
+    publicar_pagina()
 
 
 main()
