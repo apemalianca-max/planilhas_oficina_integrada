@@ -6990,23 +6990,36 @@ def _pedidos_da_placa(placa: str) -> list[dict]:
     return itens
 
 
-def _texto_pedido_placa(item: dict) -> str:
-    partes = []
-    if item.get("pedido"):
-        partes.append(f"Pedido {item['pedido']}")
-    if item.get("orcamento"):
-        partes.append(f"orçamento {item['orcamento']}")
+def _linha_pedido_placa(item: dict, indice: int) -> None:
+    chave = f"{item.get('pedido') or '0'}_{item.get('orcamento') or '0'}_{indice}"
+    resto = []
     if item.get("os_top"):
-        partes.append(f"O.S. #{item['os_top']}")
-    texto = partes[0] if partes else ""
-    resto = partes[1:]
+        resto.append(f"O.S. #{item['os_top']}")
     if item.get("cliente"):
         resto.append(item["cliente"])
     if item.get("data"):
         resto.append(item["data"])
-    if resto:
-        texto += ", com " + ", ".join(resto)
-    return texto
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        if item.get("pedido"):
+            st.markdown("Pedido")
+            if st.button(
+                item["pedido"],
+                key=f"placa_ped_{chave}",
+                type="tertiary",
+                help=f"Abre o pedido {item['pedido']}",
+            ):
+                abrir_codigo_vinculado("pedido", item["pedido"])
+        if item.get("orcamento"):
+            st.markdown("com orçamento" if item.get("pedido") else "Orçamento")
+            if st.button(
+                item["orcamento"],
+                key=f"placa_orc_{chave}",
+                type="tertiary",
+                help=f"Abre o orçamento {item['orcamento']}",
+            ):
+                abrir_codigo_vinculado("orcamento", item["orcamento"])
+        if resto:
+            st.markdown(", ".join(resto))
 
 
 def card_placa_oficina_top(texto: str) -> bool:
@@ -7031,14 +7044,9 @@ def card_placa_oficina_top(texto: str) -> bool:
         return False
     placa_txt = ", ".join(placas_top)
     with st.container(border=True):
-        st.info(
-            f"A placa {placa_txt} não está na Oficina Integrada. "
-            "A observação do pedido ou do orçamento traz # e o número da O.S., "
-            "então ela pertence ao Oficina Top. Entre no sistema para consultar.",
-            title="Placa no Oficina Top",
-        )
-        for item in achados:
-            st.markdown(_texto_pedido_placa(item))
+        st.info(f"A placa {placa_txt} não foi encontrada. Verifique no Oficina Top.")
+        for indice, item in enumerate(achados):
+            _linha_pedido_placa(item, indice)
         st.link_button(
             "Entrar no Oficina Top",
             URL_OFICINA_TOP,
