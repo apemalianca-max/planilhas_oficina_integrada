@@ -6990,15 +6990,34 @@ def _pedidos_da_placa(placa: str) -> list[dict]:
     return itens
 
 
+def _aviso_vinculo_top(item: dict) -> tuple[str, str]:
+    numeros = [parte.strip() for parte in str(item.get("os_top") or "").split(",") if parte.strip()]
+    if len(numeros) > 1:
+        titulo = ", ".join(f"O.S. #{numero}" for numero in numeros)
+        achado = "Encontradas e vinculadas"
+        sistema = "Estas O.S. pertencem ao sistema novo."
+    else:
+        titulo = f"O.S. #{numeros[0]}" if numeros else "O.S."
+        achado = "Encontrada e vinculada"
+        sistema = "Esta O.S. pertence ao sistema novo."
+    vinculos = []
+    if item.get("pedido"):
+        vinculos.append(f"ao pedido {item['pedido']}")
+    if item.get("orcamento"):
+        vinculos.append(f"ao orçamento {item['orcamento']}")
+    if len(vinculos) == 2:
+        ligacao = f"{vinculos[0]} e {vinculos[1]}"
+    elif vinculos:
+        ligacao = vinculos[0]
+    else:
+        ligacao = "aos documentos abaixo"
+    return titulo, f"{achado} {ligacao}. {sistema} Acesse abaixo."
+
+
 def _linha_pedido_placa(item: dict, indice: int) -> None:
     chave = f"{item.get('pedido') or '0'}_{item.get('orcamento') or '0'}_{indice}"
-    resto = []
-    if item.get("os_top"):
-        resto.append(f"O.S. #{item['os_top']}")
-    if item.get("cliente"):
-        resto.append(item["cliente"])
-    if item.get("data"):
-        resto.append(item["data"])
+    titulo, aviso = _aviso_vinculo_top(item)
+    st.info(aviso, title=titulo)
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
         if item.get("pedido"):
             st.markdown("Pedido")
@@ -7010,7 +7029,7 @@ def _linha_pedido_placa(item: dict, indice: int) -> None:
             ):
                 abrir_codigo_vinculado("pedido", item["pedido"])
         if item.get("orcamento"):
-            st.markdown("com orçamento" if item.get("pedido") else "Orçamento")
+            st.markdown("Orçamento")
             if st.button(
                 item["orcamento"],
                 key=f"placa_orc_{chave}",
@@ -7018,8 +7037,9 @@ def _linha_pedido_placa(item: dict, indice: int) -> None:
                 help=f"Abre o orçamento {item['orcamento']}",
             ):
                 abrir_codigo_vinculado("orcamento", item["orcamento"])
-        if resto:
-            st.markdown(", ".join(resto))
+    detalhe = [parte for parte in (item.get("cliente"), item.get("data")) if parte]
+    if detalhe:
+        st.caption(" · ".join(detalhe))
 
 
 def card_placa_oficina_top(texto: str) -> bool:
@@ -7028,12 +7048,10 @@ def card_placa_oficina_top(texto: str) -> bool:
         return False
     achados = []
     vistos = set()
-    placas_top = []
     for placa in placas:
         itens = _pedidos_da_placa(placa)
         if not itens:
             continue
-        placas_top.append(placa)
         for item in itens:
             chave = (item["pedido"], item["orcamento"])
             if chave in vistos:
@@ -7042,34 +7060,15 @@ def card_placa_oficina_top(texto: str) -> bool:
             achados.append(item)
     if not achados:
         return False
-    placa_txt = ", ".join(placas_top)
-    ordens = []
-    for item in achados:
-        for parte in str(item.get("os_top") or "").split(","):
-            numero = parte.strip()
-            if numero and numero not in ordens:
-                ordens.append(numero)
-    os_txt = ", ".join(f"O.S. #{numero}" for numero in ordens)
-    if len(ordens) > 1:
-        aviso = (
-            f"As {os_txt} pertencem ao novo sistema. "
-            f"Pesquise a placa {placa_txt} ou {os_txt} acessando o sistema abaixo."
-        )
-    else:
-        aviso = (
-            f"A {os_txt} pertence ao novo sistema. "
-            f"Pesquise a placa {placa_txt} ou {os_txt} acessando o sistema abaixo."
-        )
     with st.container(border=True):
         for indice, item in enumerate(achados):
             _linha_pedido_placa(item, indice)
-        st.info(aviso)
         st.link_button(
-            "Entrar no Oficina Top",
+            "Acessar o sistema",
             URL_OFICINA_TOP,
             type="primary",
             icon=":material/login:",
-            help="Abre o login do Oficina Top",
+            help="Abre o Oficina Top para consultar esta O.S.",
             width="stretch",
             key="login_placa_otop",
         )
