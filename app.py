@@ -928,7 +928,8 @@ def aba_os() -> None:
     )
     st.caption(f"{inteiro(len(visivel))} O.S. nesta lista, uma linha por ordem")
     if visivel.empty:
-        st.info("Nenhum registro encontrado com esses filtros.")
+        if not card_placa_oficina_top(texto):
+            st.info("Nenhum registro encontrado com esses filtros.")
     else:
         st.caption("Clique no número da O.S. para abrir a ordem completa.")
         config = column_config(list(visivel.columns))
@@ -6902,6 +6903,152 @@ def botao_oficina_top(chave: str, rotulo: str = "Abrir Oficina Top") -> None:
         help="Abre o painel da Oficina Top",
         key=chave,
     )
+
+
+_RE_PLACA = re.compile(
+    r"(?<![a-z0-9])([a-z]{3}\s*-?\s*[0-9][a-z0-9][0-9]{2})(?![a-z0-9])"
+)
+
+
+def placas_no_texto(texto: str) -> list[str]:
+    vistos = []
+    for achado in _RE_PLACA.finditer(sem_acento(texto or "")):
+        placa = _compacto_busca(achado.group(1)).upper()
+        if len(placa) == 7 and placa not in vistos:
+            vistos.append(placa)
+    return vistos
+
+
+def placa_na_oficina(placa: str) -> bool:
+    compacto = _compacto_busca(placa)
+    if len(compacto) != 7:
+        return False
+    try:
+        marca = like(compacto)
+        total = scalar(
+            f"""
+            SELECT COUNT(*) FROM oficina_os
+            WHERE {comparar_compacto("placa")}
+               OR {comparar_compacto("placa_veiculo")}
+            """,
+            (marca, marca),
+        )
+    except Exception:
+        return False
+    return int(total or 0) > 0
+
+
+def _pedidos_da_placa(placa: str) -> list[dict]:
+    compacto = _compacto_busca(placa)
+    if len(compacto) != 7:
+        return []
+    try:
+        garantir_pedido_detalhe()
+        marca = like(compacto)
+        frame = query(
+            f"""
+            SELECT ltrim(trim(d.codvenda), '0') AS pedido,
+                   ltrim(trim(COALESCE(d.codorcamento, '')), '0') AS orcamento,
+                   MAX(d.observacoes) AS observacoes,
+                   MAX(d.data) AS data,
+                   MAX(COALESCE(NULLIF(TRIM(v.cliente), ''), NULLIF(TRIM(orc.cliente), ''))) AS cliente
+            FROM next_pedido_detalhe d
+            LEFT JOIN next_venda_item v
+              ON ltrim(trim(COALESCE(v.codvenda, '')), '0') = ltrim(trim(COALESCE(d.codvenda, '')), '0')
+            LEFT JOIN next_orcamento orc
+              ON trim(COALESCE(d.codorcamento, '')) <> ''
+             AND ltrim(trim(COALESCE(orc.numero, '')), '0') = ltrim(trim(d.codorcamento), '0')
+            WHERE {comparar_compacto("d.observacoes")}
+              AND COALESCE(d.observacoes, '') ~* 'OS[[:space:]]*#[[:space:]]*[0-9]'
+            GROUP BY ltrim(trim(d.codvenda), '0'), ltrim(trim(COALESCE(d.codorcamento, '')), '0')
+            ORDER BY MAX(d.data) DESC NULLS LAST
+            LIMIT 8
+            """,
+            (marca,),
+        )
+    except Exception:
+        return []
+    itens = []
+    for linha in frame.itertuples(index=False):
+        pedido = _chave_numero(linha.pedido)
+        orcamento = _chave_numero(linha.orcamento)
+        os_top = texto_os_top(_texto_detalhe(linha.observacoes))
+        if not os_top or (not pedido and not orcamento):
+            continue
+        chave = (pedido, orcamento)
+        if chave in {(item["pedido"], item["orcamento"]) for item in itens}:
+            continue
+        itens.append(
+            {
+                "pedido": pedido,
+                "orcamento": orcamento,
+                "cliente": texto_limpo(linha.cliente),
+                "data": data_br(linha.data),
+                "os_top": os_top,
+            }
+        )
+    return itens
+
+
+def _texto_pedido_placa(item: dict) -> str:
+    partes = []
+    if item.get("pedido"):
+        partes.append(f"Pedido {item['pedido']}")
+    if item.get("orcamento"):
+        partes.append(f"orçamento {item['orcamento']}")
+    if item.get("os_top"):
+        partes.append(f"O.S. #{item['os_top']}")
+    texto = partes[0] if partes else ""
+    resto = partes[1:]
+    if item.get("cliente"):
+        resto.append(item["cliente"])
+    if item.get("data"):
+        resto.append(item["data"])
+    if resto:
+        texto += ", com " + ", ".join(resto)
+    return texto
+
+
+def card_placa_oficina_top(texto: str) -> bool:
+    placas = [placa for placa in placas_no_texto(texto) if not placa_na_oficina(placa)]
+    if not placas:
+        return False
+    achados = []
+    vistos = set()
+    placas_top = []
+    for placa in placas:
+        itens = _pedidos_da_placa(placa)
+        if not itens:
+            continue
+        placas_top.append(placa)
+        for item in itens:
+            chave = (item["pedido"], item["orcamento"])
+            if chave in vistos:
+                continue
+            vistos.add(chave)
+            achados.append(item)
+    if not achados:
+        return False
+    placa_txt = ", ".join(placas_top)
+    with st.container(border=True):
+        st.info(
+            f"A placa {placa_txt} não está na Oficina Integrada. "
+            "A observação do pedido ou do orçamento traz # e o número da O.S., "
+            "então ela pertence ao Oficina Top. Entre no sistema para consultar.",
+            title="Placa no Oficina Top",
+        )
+        for item in achados:
+            st.markdown(_texto_pedido_placa(item))
+        st.link_button(
+            "Entrar no Oficina Top",
+            URL_OFICINA_TOP,
+            type="primary",
+            icon=":material/login:",
+            help="Abre o login do Oficina Top",
+            width="stretch",
+            key="login_placa_otop",
+        )
+    return True
 
 
 def mostrar_aviso_os_top(chave: str = "aviso") -> None:
