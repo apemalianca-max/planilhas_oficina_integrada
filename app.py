@@ -7043,10 +7043,27 @@ def card_placa_oficina_top(texto: str) -> bool:
     if not achados:
         return False
     placa_txt = ", ".join(placas_top)
+    ordens = []
+    for item in achados:
+        for parte in str(item.get("os_top") or "").split(","):
+            numero = parte.strip()
+            if numero and numero not in ordens:
+                ordens.append(numero)
+    os_txt = ", ".join(f"O.S. #{numero}" for numero in ordens)
+    if len(ordens) > 1:
+        aviso = (
+            f"As {os_txt} pertencem ao novo sistema. "
+            f"Pesquise a placa {placa_txt} ou {os_txt} acessando o sistema abaixo."
+        )
+    else:
+        aviso = (
+            f"A {os_txt} pertence ao novo sistema. "
+            f"Pesquise a placa {placa_txt} ou {os_txt} acessando o sistema abaixo."
+        )
     with st.container(border=True):
-        st.info(f"A placa {placa_txt} não foi encontrada. Verifique no Oficina Top.")
         for indice, item in enumerate(achados):
             _linha_pedido_placa(item, indice)
+        st.info(aviso)
         st.link_button(
             "Entrar no Oficina Top",
             URL_OFICINA_TOP,
