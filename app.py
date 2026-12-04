@@ -747,22 +747,129 @@ def visao_geral() -> None:
     dialogos_da_visao_oficina()
 
 
-def aba_os() -> None:
-    situacoes = options(
-        f"""
-        SELECT DISTINCT {SITUACAO_SQL}
-        FROM oficina_os
-        WHERE situacao IS NOT NULL
-        ORDER BY 1
-        """
+def _clausula_em_texto(expressao: str, termo: str) -> tuple[str, list]:
+    """Cada palavra precisa aparecer no texto, em qualquer ordem."""
+    tokens = [parte for parte in re.split(r"[\s,;]+", sem_acento(termo).strip()) if parte][:12]
+    if not tokens:
+        return "", []
+    clausulas: list[str] = []
+    params: list = []
+    for token in tokens:
+        compacto = _compacto_busca(token)
+        if len(compacto) >= 3:
+            clausulas.append("(" + comparar_busca(expressao) + " OR " + comparar_compacto(expressao) + ")")
+            params.extend([like(token), like(compacto)])
+        else:
+            clausulas.append(comparar_busca(expressao))
+            params.append(like(token))
+    return " AND ".join(clausulas), params
+
+
+def _sql_os_por_produto(termo: str) -> tuple[str, str, list]:
+    """O.S. da oficina cujo pedido usou um produto com esse código, nome ou aplicação."""
+    catalogo, params_catalogo = _clausula_busca_produto(termo)
+    if not catalogo:
+        return "", "", []
+    linha, params_linha = _clausula_em_texto(
+        "concat_ws(' ', COALESCE(CAST(v.produto AS TEXT), ''), COALESCE(CAST(v.cod_original AS TEXT), ''), COALESCE(CAST(v.cod_fabricante AS TEXT), ''))",
+        termo,
     )
+    item, params_item = _clausula_em_texto("COALESCE(CAST(i.codproduto AS TEXT), '')", termo)
+    with_sql = f"""
+        WITH produtos_os AS (
+            SELECT trim(p.codigo) AS codigo,
+                   NULLIF(trim(p.cod_original), '') AS cod_original,
+                   NULLIF(trim(p.cod_fabricante), '') AS cod_fabricante
+            FROM next_produto p
+            {_LIGA_APLICACAO_PRODUTO}
+            WHERE {catalogo}
+        ),
+        codigos_os AS (
+            SELECT DISTINCT codigo
+            FROM (
+                SELECT codigo FROM produtos_os
+                UNION ALL
+                SELECT cod_original FROM produtos_os WHERE cod_original IS NOT NULL
+                UNION ALL
+                SELECT cod_fabricante FROM produtos_os WHERE cod_fabricante IS NOT NULL
+                UNION ALL
+                SELECT ltrim(codigo, '0')
+                FROM produtos_os
+                WHERE codigo ~ '^[0-9]+$' AND ltrim(codigo, '0') <> ''
+                UNION ALL
+                SELECT ltrim(cod_fabricante, '0')
+                FROM produtos_os
+                WHERE cod_fabricante ~ '^[0-9]+$' AND ltrim(cod_fabricante, '0') <> ''
+                UNION ALL
+                SELECT ltrim(cod_original, '0')
+                FROM produtos_os
+                WHERE cod_original ~ '^[0-9]+$' AND ltrim(cod_original, '0') <> ''
+            ) codigos
+            WHERE trim(COALESCE(codigo, '')) <> ''
+        ),
+        vendas_os AS (
+            SELECT DISTINCT ltrim(trim(COALESCE(v.codvenda, '')), '0') AS codvenda
+            FROM next_venda_item v
+            WHERE trim(COALESCE(v.codvenda, '')) <> ''
+              AND (
+                    ({linha})
+                    OR trim(v.cod_fabricante) IN (SELECT codigo FROM codigos_os)
+                    OR trim(v.cod_original) IN (SELECT codigo FROM codigos_os)
+                    OR (
+                        ltrim(trim(COALESCE(v.cod_fabricante, '')), '0') <> ''
+                        AND ltrim(trim(v.cod_fabricante), '0') IN (SELECT codigo FROM codigos_os)
+                    )
+                    OR (
+                        ltrim(trim(COALESCE(v.cod_original, '')), '0') <> ''
+                        AND ltrim(trim(v.cod_original), '0') IN (SELECT codigo FROM codigos_os)
+                    )
+              )
+        ),
+        itens_os AS (
+            SELECT DISTINCT ltrim(trim(COALESCE(i.codos, '')), '0') AS codos
+            FROM next_os_item i
+            WHERE trim(COALESCE(i.codos, '')) <> ''
+              AND (
+                    ({item})
+                    OR trim(i.codproduto) IN (SELECT codigo FROM codigos_os)
+                    OR (
+                        ltrim(trim(COALESCE(i.codproduto, '')), '0') <> ''
+                        AND ltrim(trim(i.codproduto), '0') IN (SELECT codigo FROM codigos_os)
+                    )
+              )
+        ),
+        os_do_produto AS (
+            SELECT DISTINCT ltrim(trim(d.os_oficina), '0') AS os
+            FROM next_pedido_detalhe d
+            WHERE trim(COALESCE(d.os_oficina, '')) <> ''
+              AND (
+                    ltrim(trim(COALESCE(d.codvenda, '')), '0') IN (SELECT codvenda FROM vendas_os)
+                    OR (
+                        trim(COALESCE(d.codos, '')) <> ''
+                        AND ltrim(trim(d.codos), '0') IN (SELECT codos FROM itens_os)
+                    )
+              )
+        )
+    """
+    return (
+        with_sql,
+        " AND ltrim(CAST(oficina_os.id_os AS TEXT), '0') IN (SELECT os FROM os_do_produto)",
+        params_catalogo + params_linha + params_item,
+    )
+
+
+def aba_os() -> None:
     f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
     texto = f1.text_input(
         "Pesquisar",
         placeholder="Cliente, placa, serviço, mecânico, observação ou nº da OS",
         key="busca_os",
     )
-    situacao = f2.multiselect("Situação", situacoes, key="sit_os")
+    produto = f2.text_input(
+        "Produto",
+        placeholder="Código, nome ou descrição",
+        key="produto_os",
+    )
     inicio = f3.date_input("Entrada de", value=None, key="os_de", format="DD/MM/YYYY")
     fim = f4.date_input("Entrada até", value=None, key="os_ate", format="DD/MM/YYYY")
     limite = st.slider("Máximo de O.S.", 10, 200, 40, 10, key="limite_os")
@@ -787,12 +894,12 @@ def aba_os() -> None:
         texto,
         params,
     )
-    if situacao:
-        marks = ", ".join("?" for _ in situacao)
-        where += f" AND {SITUACAO_SQL} IN ({marks})"
-        params.extend(situacao)
+    with_produto, filtro_produto, params_produto = _sql_os_por_produto(produto)
+    where += filtro_produto
     where += date_clause("data_entrada", inicio, fim, params)
+    params = params_produto + params
     sql = f"""
+        {with_produto}
         SELECT id_os,
                MAX(nome_cliente) AS nome_cliente,
                COALESCE(
