@@ -2942,17 +2942,26 @@ def mostrar_documento_baixa(linha: pd.Series, chave: str) -> None:
         disparar_impressao(html_promissoria(dados_nota))
 
 
-def _ficha_conta(linha: pd.Series, dias: int | None) -> None:
+def _ficha_conta(linha: pd.Series, dias: int | None, *, ocultar_titulo: bool = False) -> None:
     numero = numero_os(linha["os"])
     pares = [
         ("Cliente", texto_limpo(linha["nome"]) or "—"),
         ("Nº OS", str(numero) if numero is not None else "—"),
         ("Descrição", texto_limpo(linha["descricao"]) or "—"),
         ("Parcela", texto_limpo(linha["parcela"]) or "—"),
-        ("Vencimento", data_br(linha["vencimento"]) or "—"),
-        ("Dias vencidos", str(dias) if dias else "—"),
-        ("Valor original", brl(linha["valor"])),
-        ("Já pago", brl(linha["valor_pago"])),
+    ]
+    if not ocultar_titulo:
+        pares.extend(
+            [
+                ("Vencimento", data_br(linha["vencimento"]) or "—"),
+                ("Dias vencidos", str(dias) if dias else "—"),
+                ("Valor original", brl(linha["valor"])),
+                ("Já pago", brl(linha["valor_pago"])),
+            ]
+        )
+    else:
+        pares.append(("Dias vencidos", str(dias) if dias else "—"))
+    pares.extend([
         ("Forma de pagamento", texto_limpo(linha["forma_pagamento"]) or "—"),
         ("Documento", texto_limpo(linha["documento"]) or "—"),
         ("Departamento", texto_limpo(linha["departamento"]) or "—"),
@@ -2960,7 +2969,7 @@ def _ficha_conta(linha: pd.Series, dias: int | None) -> None:
         ("Emissão", data_br(linha["emissao"]) or "—"),
         ("Lançamento", data_br(linha["data_lancamento"]) or "—"),
         ("Desconto", brl(linha["desconto"])),
-    ]
+    ])
     linhas = "".join(_linha_doc(rotulo, valor) for rotulo, valor in pares)
     st.html(
         "<style>.ficha-baixa th,.ficha-baixa td{border:1px solid #d5e4ee;padding:6px 8px;font-size:14px;text-align:left}"
@@ -2989,6 +2998,9 @@ def _preparar_form_baixa(conta_id: int, linha: pd.Series, reabrir: bool) -> None
     st.session_state[f"bx_obs_{conta_id}"] = obs
     st.session_state[f"bx_pago_{conta_id}"] = float(valor_banco(linha["valor_pago"]) if reabrir else 0.0)
     st.session_state[f"bx_data_{conta_id}"] = data_iso(linha["dt_pagamento"]) if reabrir else None
+    st.session_state[f"bx_valor_{conta_id}"] = float(valor_banco(linha["valor"]))
+    st.session_state[f"bx_ja_{conta_id}"] = float(valor_banco(linha["valor_pago"]))
+    st.session_state[f"bx_venc_{conta_id}"] = data_iso(linha["vencimento"])
     st.session_state.fin_baixa_init = conta_id
 
 
@@ -2996,13 +3008,90 @@ def _totais_baixa(linha: pd.Series, conta_id: int, reabrir: bool) -> tuple[float
     juros = valor_banco(st.session_state.get(f"bx_juros_{conta_id}"))
     multa = valor_banco(st.session_state.get(f"bx_multa_{conta_id}"))
     pago_campo = valor_banco(st.session_state.get(f"bx_pago_{conta_id}"))
-    ja_pago = valor_banco(linha["valor_pago"])
+    ja_pago = (
+        round(valor_banco(st.session_state.get(f"bx_ja_{conta_id}")), 2)
+        if f"bx_ja_{conta_id}" in st.session_state
+        else valor_banco(linha["valor_pago"])
+    )
     pago_total = pago_campo if reabrir else round(ja_pago + pago_campo, 2)
-    devido = round(valor_banco(linha["valor"]) + juros + multa, 2)
+    principal = (
+        round(valor_banco(st.session_state.get(f"bx_valor_{conta_id}")), 2)
+        if f"bx_valor_{conta_id}" in st.session_state
+        else valor_banco(linha["valor"])
+    )
+    devido = round(principal + juros + multa, 2)
     return juros, multa, pago_total, devido
 
 
+def _gravar_titulo_oficina(conta_id: int) -> None:
+    valor = round(valor_banco(st.session_state.get(f"bx_valor_{conta_id}")), 2)
+    pago = round(valor_banco(st.session_state.get(f"bx_ja_{conta_id}")), 2)
+    vencimento = data_iso(st.session_state.get(f"bx_venc_{conta_id}"))
+    if valor < 0 or pago < 0:
+        return
+    with engine().begin() as conn:
+        antes = conn.execute(
+            text(
+                """
+                SELECT os, nome, valor, valor_pago, vencimento
+                FROM oficina_financeiro
+                WHERE id = :id
+                """
+            ),
+            {"id": int(conta_id)},
+        ).mappings().first()
+        if antes is None:
+            return
+        anterior_valor = round(float(antes["valor"] or 0), 2)
+        anterior_pago = round(float(antes["valor_pago"] or 0), 2)
+        anterior_venc = data_iso(antes["vencimento"])
+        if (
+            abs(anterior_valor - valor) < 0.005
+            and abs(anterior_pago - pago) < 0.005
+            and anterior_venc == vencimento
+        ):
+            return
+        codigo = texto_banco(antes["os"]) or str(int(conta_id))
+        registrar_alteracoes(
+            "baixa_oficina",
+            codigo,
+            {"valor": anterior_valor, "valor_pago": anterior_pago, "vencimento": data_br(anterior_venc)},
+            {"valor": valor, "valor_pago": pago, "vencimento": data_br(vencimento)},
+            conn,
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE oficina_financeiro
+                SET valor = :valor,
+                    valor_pago = :pago,
+                    vencimento = :vencimento
+                WHERE id = :id
+                """
+            ),
+            {
+                "valor": valor,
+                "pago": pago,
+                "vencimento": None if vencimento is None else vencimento.isoformat(),
+                "id": int(conta_id),
+            },
+        )
+        nome = texto_banco(antes["nome"]) or "sem nome"
+        registrar_log(
+            "Alteração",
+            (
+                f"O.S. {codigo}, {nome}: vencimento {data_br(anterior_venc) or 'sem data'} para "
+                f"{data_br(vencimento) or 'sem data'}, valor original de {brl(anterior_valor)} para {brl(valor)}, "
+                f"já pago de {brl(anterior_pago)} para {brl(pago)}."
+            ),
+            modulo="Oficina",
+            conn=conn,
+        )
+    st.cache_data.clear()
+
+
 def _salvar_form_baixa(linha: pd.Series, conta_id: int, reabrir: bool, quitar: bool) -> None:
+    _gravar_titulo_oficina(conta_id)
     juros, multa, pago_total, devido = _totais_baixa(linha, conta_id, reabrir)
     pago_campo = valor_banco(st.session_state.get(f"bx_pago_{conta_id}"))
     quando = data_iso(st.session_state.get(f"bx_data_{conta_id}"))
@@ -3020,7 +3109,11 @@ def _salvar_form_baixa(linha: pd.Series, conta_id: int, reabrir: bool, quitar: b
         return
     obs = obs_com_novo_pagamento(
         sem_cruzamento(texto_banco(st.session_state.get(f"bx_obs_{conta_id}"))),
-        ja_pago=valor_banco(linha["valor_pago"]),
+        ja_pago=(
+            round(valor_banco(st.session_state.get(f"bx_ja_{conta_id}")), 2)
+            if f"bx_ja_{conta_id}" in st.session_state
+            else valor_banco(linha["valor_pago"])
+        ),
         data_anterior=data_iso(linha["dt_pagamento"]),
         pago_desta=pago_campo,
         data_nova=quando,
@@ -3057,7 +3150,7 @@ def dialogo_baixa() -> None:
     reabrir = bool(st.session_state.get("fin_baixa_reabrir"))
     ver = bool(st.session_state.get("fin_baixa_ver")) and not reabrir
     _preparar_form_baixa(int(conta_id), linha, reabrir)
-    dias = dias_em_atraso(linha["vencimento"], "Nao")
+    dias = dias_em_atraso(st.session_state.get(f"bx_venc_{conta_id}", linha["vencimento"]), "Nao")
     if ver:
         st.subheader("Documento da baixa")
         _ficha_conta(linha, dias)
@@ -3081,10 +3174,40 @@ def dialogo_baixa() -> None:
         return
     if reabrir:
         st.subheader("Reabrir baixa")
-    _ficha_conta(linha, dias)
+    _ficha_conta(linha, dias, ocultar_titulo=True)
+    o1, o2, o3 = st.columns(3)
+    o1.date_input(
+        "Vencimento",
+        format="DD/MM/YYYY",
+        key=f"bx_venc_{conta_id}",
+        on_change=_gravar_titulo_oficina,
+        args=(int(conta_id),),
+    )
+    o2.number_input(
+        "Valor original",
+        min_value=0.0,
+        step=0.01,
+        format="%.2f",
+        key=f"bx_valor_{conta_id}",
+        on_change=_gravar_titulo_oficina,
+        args=(int(conta_id),),
+        help="Valor sem juros e sem multa. A alteração é gravada ao sair do campo.",
+    )
+    o3.number_input(
+        "Já pago",
+        min_value=0.0,
+        step=0.01,
+        format="%.2f",
+        key=f"bx_ja_{conta_id}",
+        on_change=_gravar_titulo_oficina,
+        args=(int(conta_id),),
+        help="O que já entrou nesta conta, sem incluir o valor desta baixa.",
+    )
     liberado = indagar_edicao("baixa_oficina", str(conta_id), "esta baixa")
-    saldo = round(max(0.0, valor_banco(linha["valor"]) - valor_banco(linha["valor_pago"])), 2)
-    base_legal = valor_banco(linha["valor"]) if reabrir else saldo
+    principal = round(valor_banco(st.session_state.get(f"bx_valor_{conta_id}")), 2)
+    ja_pago = round(valor_banco(st.session_state.get(f"bx_ja_{conta_id}")), 2)
+    saldo = round(max(0.0, principal - ja_pago), 2)
+    base_legal = principal if reabrir else saldo
     juros_lei, multa_lei = encargos_legais(base_legal, dias)
     st.caption(
         "Multa de 2% sobre o saldo vencido, uma vez (Código de Defesa do Consumidor, art. 52, § 1º). "
@@ -8878,59 +9001,92 @@ def _preparar_baixa_next(conta_id: int, linha: pd.Series, reabrir: bool) -> None
     st.session_state[f"nx_pago_{conta_id}"] = float(valor_banco(linha["valor_pago"]) if reabrir else 0.0)
     st.session_state[f"nx_data_{conta_id}"] = data_iso(linha["dt_pagamento"]) if reabrir else None
     st.session_state[f"nx_valor_{conta_id}"] = float(valor_banco(linha["valor"]))
+    st.session_state[f"nx_ja_{conta_id}"] = float(valor_banco(linha["valor_pago"]))
+    st.session_state[f"nx_venc_{conta_id}"] = data_iso(linha["vencimento"])
     st.session_state.next_baixa_init = conta_id
 
 
 def _valor_divida_next(linha: pd.Series, conta_id: int) -> float:
-    if _conta_a_pagar(linha):
-        chave = f"nx_valor_{conta_id}"
-        if chave in st.session_state:
-            return round(valor_banco(st.session_state.get(chave)), 2)
+    chave = f"nx_valor_{conta_id}"
+    if chave in st.session_state:
+        return round(valor_banco(st.session_state.get(chave)), 2)
     return round(valor_banco(linha["valor"]), 2)
 
 
-def _gravar_valor_pagar(conta_id: int) -> None:
+def _ja_pago_next(linha: pd.Series, conta_id: int) -> float:
+    chave = f"nx_ja_{conta_id}"
+    if chave in st.session_state:
+        return round(valor_banco(st.session_state.get(chave)), 2)
+    return round(valor_banco(linha["valor_pago"]), 2)
+
+
+def _gravar_titulo_next(conta_id: int) -> None:
     valor = round(valor_banco(st.session_state.get(f"nx_valor_{conta_id}")), 2)
-    if valor < 0:
+    pago = round(valor_banco(st.session_state.get(f"nx_ja_{conta_id}")), 2)
+    vencimento = data_iso(st.session_state.get(f"nx_venc_{conta_id}"))
+    if valor < 0 or pago < 0:
         return
     with engine().begin() as conn:
         antes = conn.execute(
             text(
                 """
-                SELECT codigo, nome, tipo, valor_liquido
+                SELECT codigo, nome, valor_liquido, valor_pago, vencimento
                 FROM next_lancamento
                 WHERE id = :id
                 """
             ),
             {"id": int(conta_id)},
         ).mappings().first()
-        if antes is None or str(antes["tipo"] or "").strip().casefold() != "pagar":
+        if antes is None:
             return
-        anterior = round(float(antes["valor_liquido"] or 0), 2)
-        if abs(anterior - valor) < 0.005:
+        anterior_valor = round(float(antes["valor_liquido"] or 0), 2)
+        anterior_pago = round(float(antes["valor_pago"] or 0), 2)
+        anterior_venc = data_iso(antes["vencimento"])
+        if (
+            abs(anterior_valor - valor) < 0.005
+            and abs(anterior_pago - pago) < 0.005
+            and anterior_venc == vencimento
+        ):
             return
+        if st.session_state.get("next_baixa_reabrir"):
+            st.session_state[f"nx_pago_{conta_id}"] = pago
         codigo = texto_banco(antes["codigo"]) or str(int(conta_id))
         registrar_alteracoes(
             "baixa_next",
             codigo,
-            {"valor_liquido": anterior},
-            {"valor_liquido": valor},
+            {
+                "valor_liquido": anterior_valor,
+                "valor_pago": anterior_pago,
+                "vencimento": data_br(anterior_venc),
+            },
+            {"valor_liquido": valor, "valor_pago": pago, "vencimento": data_br(vencimento)},
             conn,
         )
         conn.execute(
             text(
                 """
                 UPDATE next_lancamento
-                SET valor_liquido = :valor
-                WHERE id = :id AND tipo = 'pagar'
+                SET valor_liquido = :valor,
+                    valor_pago = :pago,
+                    vencimento = :vencimento
+                WHERE id = :id
                 """
             ),
-            {"valor": valor, "id": int(conta_id)},
+            {
+                "valor": valor,
+                "pago": pago,
+                "vencimento": None if vencimento is None else vencimento.isoformat(),
+                "id": int(conta_id),
+            },
         )
         nome = texto_banco(antes["nome"]) or "sem nome"
         registrar_log(
             "Alteração",
-            f"Código {codigo}, {nome}: valor da dívida de contas a pagar alterado de {brl(anterior)} para {brl(valor)}.",
+            (
+                f"Código {codigo}, {nome}: vencimento {data_br(anterior_venc) or 'sem data'} para "
+                f"{data_br(vencimento) or 'sem data'}, valor original de {brl(anterior_valor)} para {brl(valor)}, "
+                f"já pago de {brl(anterior_pago)} para {brl(pago)}."
+            ),
             modulo=MODULO_PV,
             conn=conn,
         )
@@ -8941,7 +9097,7 @@ def _totais_next(linha: pd.Series, conta_id: int, reabrir: bool) -> tuple[float,
     juros = 0.0 if _conta_a_pagar(linha) else valor_banco(st.session_state.get(f"nx_juros_{conta_id}"))
     multa = valor_banco(st.session_state.get(f"nx_multa_{conta_id}"))
     pago_campo = valor_banco(st.session_state.get(f"nx_pago_{conta_id}"))
-    ja_pago = valor_banco(linha["valor_pago"])
+    ja_pago = _ja_pago_next(linha, conta_id)
     pago_total = pago_campo if reabrir else round(ja_pago + pago_campo, 2)
     devido = round(_valor_divida_next(linha, conta_id) + juros + multa, 2)
     return juros, multa, pago_total, devido
@@ -9039,8 +9195,7 @@ def gravar_next_baixa(
 
 
 def _salvar_baixa_next(linha: pd.Series, conta_id: int, reabrir: bool, quitar: bool) -> None:
-    if _conta_a_pagar(linha):
-        _gravar_valor_pagar(conta_id)
+    _gravar_titulo_next(conta_id)
     juros, multa, pago_total, devido = _totais_next(linha, conta_id, reabrir)
     pago_campo = valor_banco(st.session_state.get(f"nx_pago_{conta_id}"))
     quando = data_iso(st.session_state.get(f"nx_data_{conta_id}"))
@@ -9059,7 +9214,7 @@ def _salvar_baixa_next(linha: pd.Series, conta_id: int, reabrir: bool, quitar: b
         return
     obs = obs_com_novo_pagamento(
         sem_cruzamento(texto_banco(st.session_state.get(f"nx_obs_{conta_id}"))),
-        ja_pago=valor_banco(linha["valor_pago"]),
+        ja_pago=_ja_pago_next(linha, conta_id),
         data_anterior=data_iso(linha["dt_pagamento"]),
         pago_desta=pago_campo,
         data_nova=quando,
@@ -9084,7 +9239,14 @@ def _salvar_baixa_next(linha: pd.Series, conta_id: int, reabrir: bool, quitar: b
     st.rerun()
 
 
-def _ficha_next(linha: pd.Series, dias: int | None, *, mostrar_baixa: bool = False, ocultar_valor: bool = False) -> None:
+def _ficha_next(
+    linha: pd.Series,
+    dias: int | None,
+    *,
+    mostrar_baixa: bool = False,
+    ocultar_valor: bool = False,
+    ocultar_titulo: bool = False,
+) -> None:
     juros = valor_banco(linha.get("juros"))
     multa = valor_banco(linha.get("multa"))
     valor = valor_banco(linha["valor"])
@@ -9093,12 +9255,14 @@ def _ficha_next(linha: pd.Series, dias: int | None, *, mostrar_baixa: bool = Fal
         ("Código", texto_limpo(linha["codigo"]) or "—"),
         ("Descrição", texto_limpo(linha["descricao"]) or "—"),
         ("Parcela", texto_limpo(linha["parcela"]) or "—"),
-        ("Vencimento", data_br(linha["vencimento"]) or "—"),
-        ("Dias vencidos", str(dias) if dias else "—"),
     ]
-    if not ocultar_valor:
+    if not ocultar_titulo:
+        pares.append(("Vencimento", data_br(linha["vencimento"]) or "—"))
+    pares.append(("Dias vencidos", str(dias) if dias else "—"))
+    if not ocultar_valor and not ocultar_titulo:
         pares.append(("Valor original", brl(valor)))
-    pares.append(("Já pago", brl(linha["valor_pago"])))
+    if not ocultar_titulo:
+        pares.append(("Já pago", brl(linha["valor_pago"])))
     if mostrar_baixa:
         obs, _, _ = separar_obs_encargos(texto_banco(linha["obs_conta"]))
         pares.extend(
@@ -9131,7 +9295,8 @@ def dialogo_baixa_next() -> None:
     reabrir = bool(st.session_state.get("next_baixa_reabrir"))
     ver = bool(st.session_state.get("next_baixa_ver")) and not reabrir
     _preparar_baixa_next(int(conta_id), linha, reabrir)
-    dias = dias_em_atraso(linha["vencimento"], "Nao")
+    vencimento_tela = st.session_state.get(f"nx_venc_{conta_id}", linha["vencimento"])
+    dias = dias_em_atraso(vencimento_tela, "Nao")
     if ver:
         st.subheader("Documento da baixa")
         _ficha_next(linha, dias, mostrar_baixa=True)
@@ -9158,22 +9323,37 @@ def dialogo_baixa_next() -> None:
     if reabrir:
         st.subheader("Reabrir baixa")
     pagar = _conta_a_pagar(linha)
-    _ficha_next(linha, dias, mostrar_baixa=reabrir, ocultar_valor=pagar)
+    _ficha_next(linha, dias, mostrar_baixa=reabrir, ocultar_titulo=True)
+    t1, t2, t3 = st.columns(3)
+    t1.date_input(
+        "Vencimento",
+        format="DD/MM/YYYY",
+        key=f"nx_venc_{conta_id}",
+        on_change=_gravar_titulo_next,
+        args=(int(conta_id),),
+    )
+    t2.number_input(
+        "Valor original",
+        min_value=0.0,
+        step=0.01,
+        format="%.2f",
+        key=f"nx_valor_{conta_id}",
+        on_change=_gravar_titulo_next,
+        args=(int(conta_id),),
+        help="Valor sem juros e sem multa. A alteração é gravada ao sair do campo.",
+    )
+    t3.number_input(
+        "Já pago",
+        min_value=0.0,
+        step=0.01,
+        format="%.2f",
+        key=f"nx_ja_{conta_id}",
+        on_change=_gravar_titulo_next,
+        args=(int(conta_id),),
+        help="O que já entrou nesta conta, sem incluir o valor desta baixa.",
+    )
     liberado = indagar_edicao("baixa_next", str(conta_id), "esta baixa")
-    if pagar:
-        st.number_input(
-            "Valor da dívida",
-            min_value=0.0,
-            step=0.01,
-            format="%.2f",
-            key=f"nx_valor_{conta_id}",
-            on_change=_gravar_valor_pagar,
-            args=(int(conta_id),),
-            disabled=not liberado,
-            help="DAS, GPS e outros encargos mudam de valor. A alteração é gravada ao sair do campo.",
-        )
-        st.caption("DAS, GPS e outros valores que mudam podem ser corrigidos aqui. A alteração vale só para esta conta a pagar.")
-    saldo = round(max(0.0, _valor_divida_next(linha, int(conta_id)) - valor_banco(linha["valor_pago"])), 2)
+    saldo = round(max(0.0, _valor_divida_next(linha, int(conta_id)) - _ja_pago_next(linha, int(conta_id))), 2)
     base_legal = _valor_divida_next(linha, int(conta_id)) if reabrir else saldo
     if pagar:
         _, multa_lei = encargos_legais(base_legal, dias)
