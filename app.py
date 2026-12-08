@@ -870,6 +870,8 @@ def aba_os() -> None:
         placeholder="Código, nome ou descrição",
         key="produto_os",
     )
+    if produto.strip() and not st.session_state.get("cest_produto_ok"):
+        sincronizar_cest_produto()
     inicio = f3.date_input("Entrada de", value=None, key="os_de", format="DD/MM/YYYY")
     fim = f4.date_input("Entrada até", value=None, key="os_ate", format="DD/MM/YYYY")
     limite = st.slider("Máximo de O.S.", 10, 200, 40, 10, key="limite_os")
@@ -13414,7 +13416,26 @@ def dialogo_caixa() -> None:
     _mostrar_vinculos_caixa(texto_limpo(linha.historico), f"caixa_{codigo}")
 
 
+def _totais_caixa() -> dict[str, tuple[int, float]]:
+    try:
+        frame = query(
+            """
+            SELECT tipo, COUNT(*) AS quantidade, COALESCE(SUM(valor), 0) AS total
+            FROM next_caixa
+            GROUP BY tipo
+            """
+        )
+    except Exception:
+        return {}
+    totais = {}
+    for linha in frame.itertuples(index=False):
+        totais[texto_limpo(linha.tipo)] = (int(linha.quantidade or 0), float(linha.total or 0))
+    return totais
+
+
 def tela_caixa(tipo: str) -> None:
+    if tipo not in {"despesa", "receita"}:
+        tipo = "despesa"
     titulo = "Despesa" if tipo == "despesa" else "Receita"
     st.subheader(titulo)
     if not st.session_state.get("caixa_ok"):
@@ -13441,24 +13462,34 @@ def tela_caixa(tipo: str) -> None:
         "concat_ws(' ', COALESCE(historico, ''), COALESCE(plano, ''))",
         texto,
     )
-    where = "tipo = ?"
-    params: list = [tipo]
+    where = f"tipo = '{tipo}'"
+    params: list = []
     if clausula:
         where += " AND " + clausula
         params.extend(params_busca)
     where += date_clause("data", inicio, fim, params)
+    geral = _totais_caixa()
+    qtd_receita, valor_receita = geral.get("receita", (0, 0.0))
+    qtd_despesa, valor_despesa = geral.get("despesa", (0, 0.0))
+    with st.container(border=True):
+        coluna_receita, coluna_despesa = st.columns(2)
+        with coluna_receita:
+            st.metric("Total da receita", brl(valor_receita))
+            st.caption(f"{inteiro(qtd_receita)} documentos")
+        with coluna_despesa:
+            st.metric("Total da despesa", brl(valor_despesa))
+            st.caption(f"{inteiro(qtd_despesa)} documentos")
     try:
-        totais = query(
+        filtrado = query(
             f"SELECT COUNT(*) AS quantidade, COALESCE(SUM(valor), 0) AS total FROM next_caixa WHERE {where}",
             tuple(params),
         )
     except Exception:
-        totais = pd.DataFrame()
-    quantidade = int(totais.iat[0, 0] or 0) if not totais.empty else 0
-    total = float(totais.iat[0, 1] or 0) if not totais.empty else 0.0
-    with st.container(border=True):
-        st.metric(f"Total da {titulo.lower()}", brl(total))
-        st.caption(f"{inteiro(quantidade)} documentos")
+        filtrado = pd.DataFrame()
+    quantidade = int(filtrado.iat[0, 0] or 0) if not filtrado.empty else 0
+    total_filtro = float(filtrado.iat[0, 1] or 0) if not filtrado.empty else 0.0
+    if texto.strip() or inicio is not None or fim is not None:
+        st.caption(f"Nesta pesquisa de {titulo.lower()}: {brl(total_filtro)} em {inteiro(quantidade)} documentos")
     try:
         frame = query(
             f"""
@@ -13828,12 +13859,14 @@ _CAMPOS_BUSCA_PRODUTO = (
 
 def _estrutura_produto() -> str:
     partes = ", ".join(f"COALESCE(CAST(p.{campo} AS TEXT), '')" for campo in _CAMPOS_BUSCA_PRODUTO)
-    return f"concat_ws(' ', {partes}, COALESCE(a.aplicacao, ''))"
+    return f"concat_ws(' ', {partes}, COALESCE(a.aplicacao, ''), COALESCE(c.cest, ''))"
 
 
 _LIGA_APLICACAO_PRODUTO = """
 LEFT JOIN next_produto_aplicacao a
   ON a.codigo = COALESCE(NULLIF(ltrim(trim(p.codigo), '0'), ''), trim(p.codigo))
+LEFT JOIN next_produto_cest c
+  ON c.codigo = COALESCE(NULLIF(ltrim(trim(p.codigo), '0'), ''), trim(p.codigo))
 """
 
 
@@ -13931,6 +13964,108 @@ def sincronizar_aplicacao_produto() -> None:
     st.session_state.aplicacao_produto_erro = False
 
 
+def _cest_digitos(valor: str) -> str:
+    texto = (valor or "").strip()
+    if texto.endswith(".0") and texto[:-2].isdigit():
+        texto = texto[:-2]
+    digitos = re.sub(r"\D", "", texto)
+    return digitos if len(digitos) == 7 else ""
+
+
+def _formatar_cest(valor) -> str:
+    digitos = _cest_digitos(texto_limpo(valor))
+    if len(digitos) == 7:
+        return f"{digitos[:2]}.{digitos[2:5]}.{digitos[5:]}"
+    return "—"
+
+
+def sincronizar_cest_produto() -> None:
+    if st.session_state.get("cest_produto_ok"):
+        return
+    arquivo = PASTA_PLANILHAS_NEXT / "Código CEST dos produtos.xlsx"
+    marca = ""
+    if arquivo.is_file():
+        try:
+            estado = arquivo.stat()
+            marca = f"{estado.st_mtime_ns}:{estado.st_size}"
+        except OSError:
+            marca = ""
+    with engine().begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS next_produto_cest (
+                    codigo text PRIMARY KEY,
+                    cest text NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS next_carga (
+                    nome text PRIMARY KEY,
+                    marca text NOT NULL,
+                    quando timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+        )
+        gravada = conn.execute(
+            text("SELECT marca FROM next_carga WHERE nome = 'cest_produto'")
+        ).scalar()
+        if gravada == marca or not marca:
+            st.session_state.cest_produto_ok = True
+            st.session_state.cest_produto_erro = not bool(gravada)
+            return
+    try:
+        linhas = ler_primeira_aba(arquivo.read_bytes())
+    except OSError:
+        st.session_state.cest_produto_erro = True
+        st.session_state.cest_produto_ok = True
+        return
+    registros: list[dict] = []
+    vistos: set[str] = set()
+    for linha in linhas[1:]:
+        if not linha:
+            continue
+        codigo = _codigo_aplicacao((linha[0] if linha else "").replace("*", ""))
+        cest = _cest_digitos(linha[2] if len(linha) > 2 else "")
+        if not codigo or not cest or codigo in vistos:
+            continue
+        vistos.add(codigo)
+        registros.append({"codigo": codigo, "cest": cest})
+    if not registros:
+        st.session_state.cest_produto_erro = True
+        st.session_state.cest_produto_ok = True
+        return
+    with engine().begin() as conn:
+        conn.execute(text("DELETE FROM next_produto_cest"))
+        comando = text(
+            """
+            INSERT INTO next_produto_cest (codigo, cest)
+            VALUES (:codigo, :cest)
+            """
+        )
+        for inicio in range(0, len(registros), 400):
+            conn.execute(comando, registros[inicio : inicio + 400])
+        conn.execute(
+            text(
+                """
+                INSERT INTO next_carga (nome, marca)
+                VALUES ('cest_produto', :marca)
+                ON CONFLICT (nome) DO UPDATE
+                SET marca = EXCLUDED.marca, quando = now()
+                """
+            ),
+            {"marca": marca},
+        )
+    st.cache_data.clear()
+    st.session_state.cest_produto_ok = True
+    st.session_state.cest_produto_erro = False
+
+
 def _texto_ficha(valor) -> str:
     return texto_limpo(valor) or "—"
 
@@ -13995,7 +14130,7 @@ def _produto_aberto() -> pd.DataFrame:
     return query(
         f"""
         SELECT p.codigo, p.cod_original, p.cod_fabricante, p.descricao, p.marca, p.grupo,
-               p.subgrupo, p.ncm, p.unidade, p.local_estoque, p.estoque, p.estoque_minimo,
+               p.subgrupo, p.ncm, c.cest, p.unidade, p.local_estoque, p.estoque, p.estoque_minimo,
                p.preco_compra, p.preco_venda, a.aplicacao
         FROM next_produto p
         {_LIGA_APLICACAO_PRODUTO}
@@ -14115,6 +14250,7 @@ def dialogo_produto() -> None:
                     ("Código do fabricante", _texto_ficha(item.cod_fabricante)),
                     ("Subgrupo", _texto_ficha(item.subgrupo)),
                     ("NCM", _texto_ficha(item.ncm)),
+                    ("CEST", _formatar_cest(item.cest)),
                 ]
             )
         else:
@@ -14129,6 +14265,7 @@ def dialogo_produto() -> None:
                     ("Subgrupo", _texto_ficha(item.subgrupo)),
                     ("Unidade", _texto_ficha(item.unidade)),
                     ("NCM", _texto_ficha(item.ncm)),
+                    ("CEST", _formatar_cest(item.cest)),
                 ]
             )
     compra = item.preco_compra
@@ -14615,7 +14752,7 @@ def tela_produtos(reposicao: bool = False) -> None:
     with st.container(border=True):
         st.markdown("**Pesquisar produto**")
         st.caption(
-            "Descrição, códigos, marca, grupo, NCM, local ou texto da aplicação. "
+            "Descrição, códigos, marca, grupo, NCM, CEST, local ou texto da aplicação. "
             "As palavras podem estar em campos diferentes e em qualquer ordem."
         )
         termo = st.text_input(
@@ -14629,11 +14766,20 @@ def tela_produtos(reposicao: bool = False) -> None:
     if not st.session_state.get("aplicacao_produto_ok"):
         with st.spinner("Carregando a aplicação detalhada dos produtos..."):
             sincronizar_aplicacao_produto()
+    if not st.session_state.get("cest_produto_ok"):
+        with st.spinner("Carregando o CEST dos produtos..."):
+            sincronizar_cest_produto()
     if st.session_state.get("aplicacao_produto_erro"):
         st.caption("A planilha de aplicação está aberta em outro programa. Feche o arquivo e tente de novo.")
         if st.button("Tentar de novo", key="retry_aplicacao_produto"):
             st.session_state.aplicacao_produto_ok = False
             st.session_state.aplicacao_produto_erro = False
+            st.rerun()
+    if st.session_state.get("cest_produto_erro"):
+        st.caption("A planilha de CEST está aberta em outro programa. Feche o arquivo e tente de novo.")
+        if st.button("Tentar de novo", key="retry_cest_produto"):
+            st.session_state.cest_produto_ok = False
+            st.session_state.cest_produto_erro = False
             st.rerun()
     if reposicao:
         where.append("COALESCE(p.estoque, 0) < COALESCE(p.estoque_minimo, 0)")
@@ -14644,7 +14790,7 @@ def tela_produtos(reposicao: bool = False) -> None:
     frame = query(
         f"""
         SELECT p.codigo, p.cod_original, p.cod_fabricante, p.descricao, p.marca, p.grupo,
-               p.unidade, p.local_estoque, p.estoque, p.preco_venda
+               p.unidade, p.local_estoque, p.estoque, p.preco_venda, c.cest
         FROM next_produto p
         {_LIGA_APLICACAO_PRODUTO}
         WHERE {" AND ".join(where)}
@@ -14664,6 +14810,7 @@ def tela_produtos(reposicao: bool = False) -> None:
                 "Abrir": ["Abrir"] * len(frame),
                 "Código": frame["codigo"].map(_texto_ficha),
                 "Cód. fabricante": frame["cod_fabricante"].map(_texto_ficha),
+                "CEST": frame["cest"].map(_formatar_cest),
                 "Descrição": frame["descricao"].map(_texto_ficha),
                 "Marca": frame["marca"].map(_texto_ficha),
                 "Local": frame["local_estoque"].map(_texto_ficha),
