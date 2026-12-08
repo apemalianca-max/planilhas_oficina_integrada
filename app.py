@@ -12980,6 +12980,545 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
         dialogo_documento_cruz()
 
 
+_RE_PEDIDO_TEXTO = re.compile(r"(?i)(?<![a-z0-9])pedido\s*(\d+)")
+_RE_OS_TEXTO = re.compile(r"(?i)(?<![a-z0-9])o\.?\s*s\.?\s*#?\s*(\d+)")
+_RE_ORCAMENTO_TEXTO = re.compile(r"(?i)(?<![a-z0-9])orcamento\s*(\d+)")
+_RE_NF_TEXTO = re.compile(r"(?i)(?:nro\.?|nf)\s*(\d{4,})")
+
+
+def _numeros_no_texto(texto: str, padrao: re.Pattern) -> list[str]:
+    vistos = []
+    for achado in padrao.finditer(sem_acento(texto or "")):
+        numero = str(int(achado.group(1)))
+        if numero not in vistos:
+            vistos.append(numero)
+    return vistos
+
+
+def _codigo_caixa(valor: str) -> str:
+    texto = (valor or "").strip()
+    if texto.endswith(".0") and texto[:-2].replace("-", "").isdigit():
+        texto = texto[:-2]
+    if texto.isdigit():
+        return str(int(texto))
+    return texto
+
+
+def sincronizar_caixa() -> None:
+    if st.session_state.get("caixa_ok"):
+        return
+    arquivo = PASTA_PLANILHAS_NEXT / "livro caixa débito x crédito.xlsx"
+    marca = ""
+    try:
+        if arquivo.is_file():
+            estado = arquivo.stat()
+            marca = f"{estado.st_mtime_ns}:{estado.st_size}"
+    except OSError:
+        marca = ""
+    with engine().begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS next_caixa (
+                    codigo text PRIMARY KEY,
+                    data date,
+                    cheque text,
+                    historico text,
+                    documento text,
+                    valor double precision,
+                    plano text,
+                    tipo text NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS next_caixa_tipo_data ON next_caixa (tipo, data DESC)"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS next_carga (
+                    nome text PRIMARY KEY,
+                    marca text NOT NULL,
+                    quando timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+        )
+        gravada = conn.execute(text("SELECT marca FROM next_carga WHERE nome = 'livro_caixa'")).scalar()
+        if not marca or gravada == marca:
+            st.session_state.caixa_ok = True
+            st.session_state.caixa_erro = not marca and not gravada
+            return
+    try:
+        linhas = ler_primeira_aba(arquivo.read_bytes())
+    except OSError:
+        st.session_state.caixa_erro = True
+        st.session_state.caixa_ok = True
+        return
+    registros: list[dict] = []
+    vistos: set[str] = set()
+    for indice, linha in enumerate(linhas[1:], start=2):
+        def celula(posicao: int, linha=linha) -> str:
+            return (linha[posicao] if posicao < len(linha) else "").strip()
+
+        codigo = _codigo_caixa(celula(0))
+        historico = celula(3)
+        if not codigo or historico.casefold() in {"total do dia", "saldo inicial"}:
+            continue
+        debito = _numero_planilha(celula(5))
+        credito = _numero_planilha(celula(6))
+        if abs(debito) >= 0.005:
+            tipo, valor = "despesa", abs(debito)
+        elif abs(credito) >= 0.005:
+            tipo, valor = "receita", abs(credito)
+        else:
+            continue
+        if codigo in vistos:
+            codigo = f"{codigo}-{indice}"
+        vistos.add(codigo)
+        quando = _data_planilha(celula(1))
+        registros.append(
+            {
+                "codigo": codigo,
+                "data": quando.isoformat() if quando else None,
+                "cheque": celula(2),
+                "historico": historico,
+                "documento": _codigo_caixa(celula(4)),
+                "valor": valor,
+                "plano": celula(8),
+                "tipo": tipo,
+            }
+        )
+    if not registros:
+        st.session_state.caixa_erro = True
+        st.session_state.caixa_ok = True
+        return
+    with engine().begin() as conn:
+        conn.execute(text("DELETE FROM next_caixa"))
+        comando = text(
+            """
+            INSERT INTO next_caixa (codigo, data, cheque, historico, documento, valor, plano, tipo)
+            VALUES (:codigo, :data, :cheque, :historico, :documento, :valor, :plano, :tipo)
+            """
+        )
+        for inicio in range(0, len(registros), 400):
+            conn.execute(comando, registros[inicio : inicio + 400])
+        conn.execute(
+            text(
+                """
+                INSERT INTO next_carga (nome, marca)
+                VALUES ('livro_caixa', :marca)
+                ON CONFLICT (nome) DO UPDATE
+                SET marca = EXCLUDED.marca, quando = now()
+                """
+            ),
+            {"marca": marca},
+        )
+    st.cache_data.clear()
+    st.session_state.caixa_ok = True
+    st.session_state.caixa_erro = False
+
+
+def fechar_caixa() -> None:
+    st.session_state.nx_caixa_id = None
+    if st.session_state.get("nx_caixa_conta"):
+        st.session_state.nx_caixa_conta = False
+        st.session_state.next_baixa_id = None
+        st.session_state.next_baixa_reabrir = False
+        st.session_state.next_baixa_ver = False
+
+
+def click_abrir_caixa() -> None:
+    click = st.session_state.get("nx_click_caixa")
+    ids = list(st.session_state.get("nx_ids_caixa") or [])
+    if click is None:
+        return
+    try:
+        indice = click.row
+    except AttributeError:
+        indice = click["row"]
+    if isinstance(indice, int) and 0 <= indice < len(ids):
+        st.session_state.nx_caixa_id = ids[indice]
+
+
+def _mapa_existentes(sql: str, numeros: list[str]) -> dict[str, str]:
+    if not numeros:
+        return {}
+    marcas = ", ".join("?" for _ in numeros)
+    try:
+        frame = query(sql.format(marcas=marcas), tuple(numeros))
+    except Exception:
+        return {}
+    mapa = {}
+    for linha in frame.itertuples(index=False):
+        chave = _chave_numero(linha[0])
+        if chave and chave not in mapa:
+            mapa[chave] = texto_limpo(linha[1]) or chave
+    return mapa
+
+
+def _consultar_vinculos_caixa(historico: str) -> dict[str, list[str]]:
+    texto = historico or ""
+    pedidos_citados = _numeros_no_texto(texto, _RE_PEDIDO_TEXTO)
+    os_citadas = _numeros_no_texto(texto, _RE_OS_TEXTO)
+    orcamentos_citados = _numeros_no_texto(texto, _RE_ORCAMENTO_TEXTO)
+    pedidos = _mapa_existentes(
+        """
+        SELECT numero, codigo FROM (
+            SELECT ltrim(trim(codvenda), '0') AS numero, MAX(codvenda) AS codigo
+            FROM next_venda_item
+            WHERE ltrim(trim(COALESCE(codvenda, '')), '0') IN ({marcas})
+            GROUP BY 1
+            UNION
+            SELECT ltrim(trim(codvenda), '0'), MAX(codvenda)
+            FROM next_pedido_detalhe
+            WHERE ltrim(trim(COALESCE(codvenda, '')), '0') IN ({marcas})
+            GROUP BY 1
+        ) docs
+        """,
+        pedidos_citados + pedidos_citados,
+    ) if pedidos_citados else {}
+    oficinas = _mapa_existentes(
+        """
+        SELECT id_os::text, id_os::text
+        FROM oficina_os
+        WHERE id_os::text IN ({marcas})
+        GROUP BY id_os
+        """,
+        os_citadas,
+    ) if os_citadas else {}
+    ordens = _mapa_existentes(
+        """
+        SELECT ltrim(trim(codigo), '0'), MAX(codigo)
+        FROM next_os
+        WHERE ltrim(trim(COALESCE(codigo, '')), '0') IN ({marcas})
+        GROUP BY 1
+        """,
+        os_citadas,
+    ) if os_citadas else {}
+    orcamentos = _mapa_existentes(
+        """
+        SELECT ltrim(trim(numero), '0'), MAX(numero)
+        FROM next_orcamento
+        WHERE ltrim(trim(COALESCE(numero, '')), '0') IN ({marcas})
+        GROUP BY 1
+        """,
+        orcamentos_citados,
+    ) if orcamentos_citados else {}
+    for numero in orcamentos:
+        for ligado in pedidos_ligados("codorcamento", numero):
+            pedido = _chave_numero(ligado.get("pedido"))
+            if pedido:
+                pedidos.setdefault(pedido, pedido)
+            oficina = _chave_numero(ligado.get("os_oficina"))
+            if oficina:
+                oficinas.setdefault(oficina, oficina)
+            os_next = _chave_numero(ligado.get("os_next"))
+            if os_next:
+                ordens.setdefault(os_next, os_next)
+    for placa in placas_no_texto(texto):
+        marca = like(_compacto_busca(placa))
+        try:
+            achadas = query(
+                f"""
+                SELECT id_os::text
+                FROM oficina_os
+                WHERE {comparar_compacto("placa")}
+                   OR {comparar_compacto("placa_veiculo")}
+                GROUP BY id_os
+                ORDER BY MAX(data_entrada) DESC NULLS LAST
+                LIMIT 6
+                """,
+                (marca, marca),
+            )
+        except Exception:
+            achadas = pd.DataFrame()
+        for linha in achadas.itertuples(index=False):
+            numero = _chave_numero(linha[0])
+            if numero:
+                oficinas.setdefault(numero, numero)
+        try:
+            achadas = query(
+                f"""
+                SELECT codigo
+                FROM next_os
+                WHERE {comparar_compacto("veiculo")}
+                ORDER BY emissao DESC NULLS LAST
+                LIMIT 6
+                """,
+                (marca,),
+            )
+        except Exception:
+            achadas = pd.DataFrame()
+        for linha in achadas.itertuples(index=False):
+            numero = _chave_numero(linha[0])
+            if numero:
+                ordens.setdefault(numero, texto_limpo(linha[0]) or numero)
+        try:
+            garantir_pedido_detalhe()
+            achadas = query(
+                f"""
+                SELECT ltrim(trim(codvenda), '0')
+                FROM next_pedido_detalhe
+                WHERE {comparar_compacto("observacoes")}
+                ORDER BY data DESC NULLS LAST
+                LIMIT 6
+                """,
+                (marca,),
+            )
+        except Exception:
+            achadas = pd.DataFrame()
+        for linha in achadas.itertuples(index=False):
+            numero = _chave_numero(linha[0])
+            if numero:
+                pedidos.setdefault(numero, numero)
+    return {
+        "pedido": list(pedidos.values()),
+        "os_oficina": list(oficinas.values()),
+        "os_next": list(ordens.values()),
+        "orcamento": list(orcamentos.values()),
+    }
+
+
+def _notas_no_historico(texto: str) -> list[str]:
+    vistos = []
+    for achado in _RE_NF_TEXTO.finditer(sem_acento(texto or "")):
+        numero = str(int(achado.group(1)))
+        if numero not in vistos:
+            vistos.append(numero)
+    return vistos
+
+
+def _contas_do_caixa(historico: str) -> list[dict]:
+    """Contas a pagar ou a receber citadas neste histórico. Só o card Caixa usa isto."""
+    pedidos = _numeros_no_texto(historico, _RE_PEDIDO_TEXTO)
+    notas = _notas_no_historico(historico)
+    if not pedidos and not notas:
+        return []
+    partes: list[str] = []
+    params: list = []
+    if pedidos:
+        marcas = ", ".join("?" for _ in pedidos)
+        partes.append(f"{_PEDIDO_NO_HISTORICO} IN ({marcas})")
+        params.extend(pedidos)
+    if notas:
+        marcas = ", ".join("?" for _ in notas)
+        partes.append(
+            "ltrim(substring(COALESCE(duplicata, '') from '^([0-9]+)'), '0') IN (" + marcas + ")"
+        )
+        params.extend(notas)
+        for nota in notas:
+            partes.append("COALESCE(historico, '') ~ ?")
+            params.append(rf"(^|[^0-9]){nota}([^0-9]|$)")
+    try:
+        frame = query(
+            f"""
+            SELECT id, tipo, codigo, nome, COALESCE(valor_liquido, 0) AS valor, quitado
+            FROM next_lancamento
+            WHERE {" OR ".join(partes)}
+            ORDER BY vencimento DESC NULLS LAST, id DESC
+            LIMIT 12
+            """,
+            tuple(params),
+        )
+    except Exception:
+        return []
+    contas = []
+    for linha in frame.itertuples(index=False):
+        contas.append(
+            {
+                "id": int(linha.id),
+                "tipo": texto_limpo(linha.tipo),
+                "codigo": texto_limpo(linha.codigo) or str(int(linha.id)),
+                "nome": texto_limpo(linha.nome),
+                "valor": float(linha.valor or 0),
+                "quitado": str(linha.quitado or "").strip().casefold() == "sim",
+            }
+        )
+    return contas
+
+
+def _abrir_conta_caixa(conta_id: int, quitado: bool) -> None:
+    st.session_state.nx_caixa_conta = True
+    abrir_baixa_next(conta_id, False, quitado)
+
+
+def _mostrar_vinculos_caixa(historico: str, chave: str) -> None:
+    vinculos = _consultar_vinculos_caixa(historico)
+    contas = _contas_do_caixa(historico)
+    if not any(vinculos.values()) and not contas:
+        return
+    with st.container(border=True):
+        st.markdown("**Vínculos**")
+        st.caption("Pedido, ordem de serviço ou conta citados neste histórico.")
+        if any(vinculos.values()):
+            mostrar_codigos_vinculados(
+                chave,
+                ", ".join(vinculos["pedido"]),
+                ", ".join(vinculos["orcamento"]),
+                ", ".join(vinculos["os_next"]),
+                ", ".join(vinculos["os_oficina"]),
+            )
+        if contas:
+            st.markdown("**Contas**")
+            with st.container(horizontal=True, gap="small"):
+                for conta in contas:
+                    rotulo = "Receber" if conta["tipo"] == "receber" else "Pagar"
+                    st.button(
+                        f"{rotulo} {conta['codigo']}",
+                        key=f"{chave}_conta_{conta['id']}",
+                        help=f"{conta['nome'] or rotulo} · {brl(conta['valor'])}",
+                        on_click=_abrir_conta_caixa,
+                        args=(conta["id"], conta["quitado"]),
+                    )
+
+
+def fechar_documento_caixa() -> None:
+    st.session_state.nx_caixa_id = None
+
+
+@st.dialog("Documento do caixa", width="large", on_dismiss=fechar_documento_caixa)
+def dialogo_caixa() -> None:
+    codigo = str(st.session_state.get("nx_caixa_id") or "").strip()
+    if not codigo:
+        return
+    frame = query(
+        """
+        SELECT data, cheque, historico, documento, valor, plano, tipo
+        FROM next_caixa
+        WHERE codigo = ?
+        """,
+        (codigo,),
+    )
+    if frame.empty:
+        st.info("Documento não encontrado.")
+        return
+    linha = frame.iloc[0]
+    tipo = "Despesa" if texto_limpo(linha.tipo) == "despesa" else "Receita"
+    st.subheader(f"{tipo} {codigo}")
+    st.metric("Valor", brl(linha.valor))
+    c1, c2, c3 = st.columns(3)
+    c1.text(f"Data: {data_br(linha.data) or '—'}")
+    c2.text(f"Documento: {texto_limpo(linha.documento) or '—'}")
+    c3.text(f"Cheque: {texto_limpo(linha.cheque) or '—'}")
+    st.text(f"Plano de contas: {texto_limpo(linha.plano) or '—'}")
+    st.markdown("**Histórico**")
+    st.text_area(
+        "Histórico",
+        value=texto_limpo(linha.historico) or "Sem histórico.",
+        height=140,
+        disabled=True,
+        label_visibility="collapsed",
+        key=f"hist_caixa_{codigo}",
+    )
+    _mostrar_vinculos_caixa(texto_limpo(linha.historico), f"caixa_{codigo}")
+
+
+def tela_caixa(tipo: str) -> None:
+    titulo = "Despesa" if tipo == "despesa" else "Receita"
+    st.subheader(titulo)
+    if not st.session_state.get("caixa_ok"):
+        with st.spinner("Carregando o livro caixa..."):
+            sincronizar_caixa()
+    if st.session_state.get("caixa_erro"):
+        st.caption("A planilha do livro caixa está aberta em outro programa ou ainda não foi lida. Feche o arquivo e tente de novo.")
+        if st.button("Tentar de novo", key=f"retry_caixa_{tipo}"):
+            st.session_state.caixa_ok = False
+            st.session_state.caixa_erro = False
+            st.rerun()
+    with st.container(border=True):
+        st.markdown("**Pesquisar documentos**")
+        busca, inicio_col, fim_col = st.columns([2, 1, 1], vertical_alignment="bottom")
+        texto = busca.text_input(
+            "Pesquisar documentos",
+            placeholder="Histórico ou plano de contas",
+            key=f"busca_caixa_{tipo}",
+            label_visibility="collapsed",
+        )
+        inicio = inicio_col.date_input("De", value=None, key=f"caixa_de_{tipo}", format="DD/MM/YYYY")
+        fim = fim_col.date_input("Até", value=None, key=f"caixa_ate_{tipo}", format="DD/MM/YYYY")
+    clausula, params_busca = _clausula_em_texto(
+        "concat_ws(' ', COALESCE(historico, ''), COALESCE(plano, ''))",
+        texto,
+    )
+    where = "tipo = ?"
+    params: list = [tipo]
+    if clausula:
+        where += " AND " + clausula
+        params.extend(params_busca)
+    where += date_clause("data", inicio, fim, params)
+    try:
+        totais = query(
+            f"SELECT COUNT(*) AS quantidade, COALESCE(SUM(valor), 0) AS total FROM next_caixa WHERE {where}",
+            tuple(params),
+        )
+    except Exception:
+        totais = pd.DataFrame()
+    quantidade = int(totais.iat[0, 0] or 0) if not totais.empty else 0
+    total = float(totais.iat[0, 1] or 0) if not totais.empty else 0.0
+    with st.container(border=True):
+        st.metric(f"Total da {titulo.lower()}", brl(total))
+        st.caption(f"{inteiro(quantidade)} documentos")
+    try:
+        frame = query(
+            f"""
+            SELECT codigo, data, documento, historico, plano, valor
+            FROM next_caixa
+            WHERE {where}
+            ORDER BY data DESC NULLS LAST, codigo DESC
+            LIMIT 200
+            """,
+            tuple(params),
+        )
+    except Exception:
+        frame = pd.DataFrame()
+    if frame.empty:
+        st.info("Nenhum documento encontrado com esses filtros.")
+    else:
+        if quantidade > len(frame):
+            st.caption(f"Mostrando os {inteiro(len(frame))} mais recentes.")
+        st.session_state.nx_ids_caixa = frame["codigo"].map(lambda valor: texto_limpo(valor)).tolist()
+        visivel = pd.DataFrame(
+            {
+                "Abrir": ["Abrir"] * len(frame),
+                "Data": frame["data"].map(data_br),
+                "Documento": frame["documento"].map(lambda valor: texto_limpo(valor) or "—"),
+                "Histórico": frame["historico"].map(
+                    lambda valor: (texto := texto_limpo(valor) or "—")[:180] + ("…" if len(texto_limpo(valor)) > 180 else "")
+                ),
+                "Plano de contas": frame["plano"].map(lambda valor: texto_limpo(valor) or "—"),
+                "Valor": frame["valor"],
+            }
+        )
+        mostrar_planilha(
+            visivel,
+            width="stretch",
+            hide_index=True,
+            height=560,
+            column_config={
+                "Abrir": st.column_config.ButtonColumn(
+                    "Abrir",
+                    type="primary",
+                    width="small",
+                    on_click=click_abrir_caixa,
+                    key="nx_click_caixa",
+                ),
+                "Valor": st.column_config.NumberColumn("Valor", format="R$ %.2f"),
+            },
+            alt=f"Livro caixa {titulo.lower()}",
+        )
+    if (
+        st.session_state.get("nx_caixa_id")
+        and st.session_state.get("nx_caixa_conta")
+        and st.session_state.get("next_baixa_id")
+    ):
+        dialogo_baixa_next()
+    elif st.session_state.get("nx_caixa_id") and st.session_state.get("cruz_doc_id"):
+        dialogo_documento_cruz()
+    elif st.session_state.get("nx_caixa_id"):
+        dialogo_caixa()
+
+
 def _chave_menu(nome: str) -> str:
     return "menu_nx_" + "".join(caractere if caractere.isalnum() else "_" for caractere in sem_acento(nome))
 
@@ -13051,6 +13590,13 @@ def menus_next(administrador: bool) -> list[tuple[str, list[tuple[str, str]]]]:
             [
                 ("saida", "Notas de saída"),
                 ("entrada", "Notas de entrada"),
+            ],
+        ),
+        (
+            "Caixa",
+            [
+                ("caixa_despesa", "Despesa"),
+                ("caixa_receita", "Receita"),
             ],
         ),
         (
@@ -13143,6 +13689,7 @@ def menu_next(usuario: dict) -> None:
         if st.button("Início", key="menu_nx_inicio", type="primary" if inicio_ativo else "tertiary"):
             if st.session_state.tela_next != "visao" or st.session_state.menu_next_aberto != "Início":
                 fechar_produto()
+                fechar_caixa()
                 st.session_state.tela_next = "visao"
                 st.session_state.menu_next_aberto = "Início"
                 st.session_state.tela_next_rotulo = "Início"
@@ -13152,6 +13699,7 @@ def menu_next(usuario: dict) -> None:
         )
         if st.button("Produtos", key="menu_nx_produtos", type="primary" if produtos_ativo else "tertiary"):
             if not produtos_ativo:
+                fechar_caixa()
                 st.session_state.tela_next = "produtos"
                 st.session_state.menu_next_aberto = "Produtos"
                 st.session_state.tela_next_rotulo = "Produtos"
@@ -13167,6 +13715,8 @@ def menu_next(usuario: dict) -> None:
                 codigo = next(codigo for codigo, rotulo in itens if rotulo == escolhido)
                 if codigo != "produtos":
                     fechar_produto()
+                if not str(codigo).startswith("caixa_"):
+                    fechar_caixa()
                 st.session_state.tela_next = codigo
                 st.session_state.menu_next_aberto = nome
                 st.session_state.tela_next_rotulo = f"{nome} · {escolhido}"
@@ -14421,6 +14971,10 @@ def mostrar_tela_next(codigo: str) -> None:
         painel_cruzamento(mostrar_menu=False)
     elif codigo in {"receber", "pagar"}:
         painel_contas_next()
+    elif codigo == "caixa_despesa":
+        tela_caixa("despesa")
+    elif codigo == "caixa_receita":
+        tela_caixa("receita")
     elif codigo == "cobranca":
         clientes_next()
     elif codigo == "usuarios":
