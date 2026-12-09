@@ -14360,6 +14360,22 @@ def _codigos_do_produto(item) -> list[str]:
     return codigos
 
 
+def _codigo_item(valor) -> str:
+    texto = texto_limpo(valor).strip()
+    if texto.endswith(".0") and texto[:-2].isdigit():
+        texto = texto[:-2]
+    return texto
+
+
+def _igual_codigo(campo: str, codigo: str) -> tuple[str, list]:
+    if codigo.isdigit():
+        return (
+            f"(trim(COALESCE({campo}, '')) = ? OR ltrim(trim(COALESCE({campo}, '')), '0') = ?)",
+            [codigo, codigo.lstrip("0") or "0"],
+        )
+    return (f"upper(trim(COALESCE({campo}, ''))) = ?", [codigo.upper()])
+
+
 def _filtro_codigos(campos: list[str], codigos: list[str]) -> tuple[str, list]:
     if not codigos:
         return "FALSE", []
@@ -14367,11 +14383,37 @@ def _filtro_codigos(campos: list[str], codigos: list[str]) -> tuple[str, list]:
     params: list = []
     for campo in campos:
         for codigo in codigos:
-            partes.append(f"trim(COALESCE({campo}, '')) = ?")
-            params.append(codigo)
-            if codigo.isdigit():
-                partes.append(f"ltrim(trim(COALESCE({campo}, '')), '0') = ?")
-                params.append(codigo.lstrip("0") or "0")
+            clausula, valores = _igual_codigo(campo, codigo)
+            partes.append(clausula)
+            params.extend(valores)
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _filtro_movimento_produto(alias: str, item) -> tuple[str, list]:
+    """Venda ou compra deste produto. O código original sozinho não puxa outra marca."""
+    fabricante = _codigo_item(getattr(item, "cod_fabricante", ""))
+    original = _codigo_item(getattr(item, "cod_original", ""))
+    fabricante_col = f"{alias}.cod_fabricante"
+    original_col = f"{alias}.cod_original"
+    partes: list[str] = []
+    params: list = []
+    if fabricante:
+        clausula, valores = _igual_codigo(fabricante_col, fabricante)
+        partes.append(clausula)
+        params.extend(valores)
+    if original:
+        clausula_original, valores_original = _igual_codigo(original_col, original)
+        if fabricante:
+            clausula_fabricante, valores_fabricante = _igual_codigo(fabricante_col, fabricante)
+            partes.append(
+                f"({clausula_original} AND (trim(COALESCE({fabricante_col}, '')) = '' OR {clausula_fabricante}))"
+            )
+            params.extend(valores_original + valores_fabricante)
+        else:
+            partes.append(f"({clausula_original} AND trim(COALESCE({fabricante_col}, '')) = '')")
+            params.extend(valores_original)
+    if not partes:
+        return "FALSE", []
     return "(" + " OR ".join(partes) + ")", params
 
 
@@ -14382,24 +14424,32 @@ def _consultar_movimento(sql: str, params: list) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-def _totais_produto(item) -> tuple[int, float, int, float]:
-    codigos = _codigos_do_produto(item)
-    if not codigos:
-        return 0, 0.0, 0, 0.0
-    filtro_venda, params_venda = _filtro_codigos(["v.cod_fabricante", "v.cod_original"], codigos)
+def _qtd_movimento(valor) -> str:
+    try:
+        numero = float(valor or 0)
+    except (TypeError, ValueError):
+        return "0 un"
+    if abs(numero - round(numero)) < 0.0005:
+        return f"{inteiro(round(numero))} un"
+    texto = f"{numero:,.3f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{texto} un"
+
+
+def _totais_produto(item) -> tuple[float, float, float, float]:
+    filtro_venda, params_venda = _filtro_movimento_produto("v", item)
     vendas = _consultar_movimento(
         f"""
-        SELECT COUNT(*) AS vezes,
+        SELECT COALESCE(SUM(COALESCE(v.quantidade, 0)), 0) AS quantidade,
                COALESCE(SUM(COALESCE(v.quantidade, 0) * COALESCE(v.preco, 0)), 0) AS valor
         FROM next_venda_item v
         WHERE {filtro_venda}
         """,
         params_venda,
     )
-    filtro_compra, params_compra = _filtro_codigos(["c.cod_fabricante", "c.cod_original"], codigos)
+    filtro_compra, params_compra = _filtro_movimento_produto("c", item)
     compras = _consultar_movimento(
         f"""
-        SELECT COUNT(*) AS vezes,
+        SELECT COALESCE(SUM(COALESCE(c.quantidade, 0)), 0) AS quantidade,
                COALESCE(SUM(COALESCE(c.quantidade, 0) * COALESCE(c.preco, 0)), 0) AS valor
         FROM next_compra_item c
         WHERE {filtro_compra}
@@ -14407,24 +14457,25 @@ def _totais_produto(item) -> tuple[int, float, int, float]:
         params_compra,
     )
 
-    def ler(frame: pd.DataFrame) -> tuple[int, float]:
+    def ler(frame: pd.DataFrame) -> tuple[float, float]:
         if frame.empty:
-            return 0, 0.0
-        return int(frame.iat[0, 0] or 0), float(frame.iat[0, 1] or 0)
+            return 0.0, 0.0
+        return float(frame.iat[0, 0] or 0), float(frame.iat[0, 1] or 0)
 
-    vezes_venda, valor_venda = ler(vendas)
-    vezes_compra, valor_compra = ler(compras)
-    return vezes_venda, valor_venda, vezes_compra, valor_compra
+    qtd_venda, valor_venda = ler(vendas)
+    qtd_compra, valor_compra = ler(compras)
+    return qtd_venda, valor_venda, qtd_compra, valor_compra
 
 
 def _mostrar_totais_produto(item) -> None:
-    vezes_venda, valor_venda, vezes_compra, valor_compra = _totais_produto(item)
+    qtd_venda, valor_venda, qtd_compra, valor_compra = _totais_produto(item)
     with st.container(border=True):
         st.markdown("**Vendas e compras**")
+        st.caption("Unidades deste código de fabricante. Outra marca com o mesmo código original não entra aqui.")
         vendido, valor_v, comprado, valor_c = st.columns(4)
-        vendido.metric("Vendido", f"{inteiro(vezes_venda)} vezes")
+        vendido.metric("Vendido", _qtd_movimento(qtd_venda))
         valor_v.metric("Valor de venda", brl(valor_venda))
-        comprado.metric("Comprado", f"{inteiro(vezes_compra)} vezes")
+        comprado.metric("Comprado", _qtd_movimento(qtd_compra))
         valor_c.metric("Valor de compra", brl(valor_compra))
 
 
@@ -14453,7 +14504,7 @@ def _movimentos_produto(item) -> list[dict]:
     garantir_pedido_detalhe()
     garantir_os_detalhe()
     garantir_orcamento_item()
-    filtro_venda, params_venda = _filtro_codigos(["v.cod_fabricante", "v.cod_original"], codigos)
+    filtro_venda, params_venda = _filtro_movimento_produto("v", item)
     vendas = _consultar_movimento(
         f"""
         SELECT v.data, v.quantidade, v.cliente, v.codvenda,
@@ -14501,7 +14552,7 @@ def _movimentos_produto(item) -> list[dict]:
                 nf_tipo="saida" if texto_limpo(venda.nf_codigo) else "",
             )
         )
-    filtro_os, params_os = _filtro_codigos(["i.codproduto"], codigos)
+    filtro_os, params_os = _filtro_codigos(["i.codproduto"], [texto_limpo(item.codigo)] if texto_limpo(item.codigo) else [])
     ordens = _consultar_movimento(
         f"""
         SELECT o.emissao, i.quantidade, o.cliente, o.codigo AS os,
@@ -14549,7 +14600,7 @@ def _movimentos_produto(item) -> list[dict]:
                 nf_tipo="saida" if texto_limpo(ordem.nf_codigo) else "",
             )
         )
-    filtro_orc, params_orc = _filtro_codigos(["i.codproduto"], codigos)
+    filtro_orc, params_orc = _filtro_codigos(["i.codproduto"], [texto_limpo(item.codigo)] if texto_limpo(item.codigo) else [])
     orcamentos = _consultar_movimento(
         f"""
         SELECT o.emissao, i.quantidade, o.cliente, o.numero,
@@ -14587,7 +14638,7 @@ def _movimentos_produto(item) -> list[dict]:
                 nf_tipo="saida" if texto_limpo(orcamento.nf_codigo) else "",
             )
         )
-    filtro_compra, params_compra = _filtro_codigos(["c.cod_fabricante", "c.cod_original"], codigos)
+    filtro_compra, params_compra = _filtro_movimento_produto("c", item)
     compras = _consultar_movimento(
         f"""
         SELECT c.data, c.quantidade, c.fornecedor, c.nota
