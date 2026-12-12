@@ -11,6 +11,7 @@ try:
     import unicodedata
     import uuid
     from datetime import date, datetime, timedelta
+    from functools import lru_cache
     from pathlib import Path
     from urllib.parse import quote, urlsplit
     import pandas as pd
@@ -438,6 +439,8 @@ def format_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 ALTURA_LINHA_PLANILHA = 72
 ALTURA_LINHA_ROTULO = 84
+LIMITE_BAIXAS_RECENTES = 300
+LIMITE_GRADE_IMAGEM = 80
 
 
 def mostrar_planilha(dados, **kwargs):
@@ -6598,7 +6601,15 @@ def dialogos_da_visao_oficina() -> None:
         dialogo_ultimas_baixas()
 
 
-def _baixa_pela_linha(chave_ids: str, chave_click: str, reabrir: bool, ver: bool = False) -> None:
+def _baixa_pela_linha(
+    chave_ids: str,
+    chave_click: str,
+    reabrir: bool,
+    ver: bool = False,
+    origem: str = "painel",
+    grade: str = "",
+    coluna: str = "",
+) -> None:
     click = st.session_state.get(chave_click)
     ids = list(st.session_state.get(chave_ids) or [])
     if click is None:
@@ -6608,15 +6619,21 @@ def _baixa_pela_linha(chave_ids: str, chave_click: str, reabrir: bool, ver: bool
     except AttributeError:
         indice = click["row"]
     if isinstance(indice, int) and 0 <= indice < len(ids):
-        abrir_baixa_next(int(ids[indice]), reabrir, ver)
+        if grade:
+            st.session_state.nx_celula_vista = (grade, indice, coluna)
+        abrir_baixa_next(int(ids[indice]), reabrir, ver, origem)
 
 
 def click_baixar_vencidas() -> None:
-    _baixa_pela_linha("nx_ids_vencidas", "nx_click_baixar_vencidas", False)
+    _baixa_pela_linha(
+        "nx_ids_vencidas", "nx_click_baixar_vencidas", False, False, "painel", "nx_ids_vencidas_grade", "Baixar"
+    )
 
 
 def click_baixar_avencer() -> None:
-    _baixa_pela_linha("nx_ids_avencer", "nx_click_baixar_avencer", False)
+    _baixa_pela_linha(
+        "nx_ids_avencer", "nx_click_baixar_avencer", False, False, "painel", "nx_ids_avencer_grade", "Baixar"
+    )
 
 
 def _clique_baixa_next(chave_ids: str, chave_click: str):
@@ -6627,19 +6644,23 @@ def _clique_baixa_next(chave_ids: str, chave_click: str):
 
 
 def click_baixar_notas() -> None:
-    _baixa_pela_linha("nx_ids_notas", "nx_click_baixar_notas", False)
+    _baixa_pela_linha("nx_ids_notas", "nx_click_baixar_notas", False, False, "painel", "nx_grade_notas", "Baixar")
     fechar_notas_cliente()
 
 
 def click_ver_documento_next() -> None:
-    _baixa_pela_linha("nx_ids_recentes", "nx_click_ver", False, True)
+    _baixa_pela_linha(
+        "nx_ids_recentes", "nx_click_ver", False, True, "recentes", "nx_grade_recentes", "Ver documento"
+    )
 
 
 def click_reabrir_next() -> None:
-    _baixa_pela_linha("nx_ids_recentes", "nx_click_reabrir", True)
+    _baixa_pela_linha(
+        "nx_ids_recentes", "nx_click_reabrir", True, False, "recentes", "nx_grade_recentes", "Reabrir baixa"
+    )
 
 
-def _pedir_exclusao_pagar(chave_ids: str, chave_click: str) -> None:
+def _pedir_exclusao_pagar(chave_ids: str, chave_click: str, origem: str = "painel") -> None:
     if not usuario_admin():
         return
     click = st.session_state.get(chave_click)
@@ -6656,18 +6677,12 @@ def _pedir_exclusao_pagar(chave_ids: str, chave_click: str) -> None:
         return
     if not isinstance(indice, int) or not 0 <= indice < len(ids):
         return
-    st.session_state.nx_excluir_id = int(ids[indice])
-    st.session_state.nx_excluir_doc = None
-    st.session_state.next_baixa_id = None
-    st.session_state.next_baixa_ver = False
-    st.session_state.next_baixa_reabrir = False
-    st.session_state.fin_baixa_id = None
-    st.session_state.nx_baixa_docs = None
+    _armar_exclusao(int(ids[indice]), origem)
 
 
-def _clique_excluir_pagar(chave_ids: str, chave_click: str):
+def _clique_excluir_pagar(chave_ids: str, chave_click: str, origem: str = "painel"):
     def acao() -> None:
-        _pedir_exclusao_pagar(chave_ids, chave_click)
+        _pedir_exclusao_pagar(chave_ids, chave_click, origem)
 
     return acao
 
@@ -7251,6 +7266,11 @@ def pedidos_ligados(coluna: str, numero: str) -> list[dict]:
 
 def mapa_os_dos_pedidos() -> dict[str, tuple[str, str, str]]:
     garantir_pedido_detalhe()
+    return _mapa_os_dos_pedidos_cache()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _mapa_os_dos_pedidos_cache() -> dict[str, tuple[str, str, str]]:
     frame = query(
         """
         SELECT codvenda, codos, os_oficina,
@@ -7318,11 +7338,8 @@ def _grupos_aberto(frame: pd.DataFrame, coluna: str) -> dict[str, list[dict]]:
     return grupos
 
 
-def mapa_aberto_pedidos(numeros: list[str]) -> dict[str, float]:
-    chaves = _chaves_unicas(numeros)
-    if not chaves:
-        return {}
-    marcas = ", ".join("?" for _ in chaves)
+@st.cache_data(ttl=120, show_spinner=False)
+def _indice_aberto_pedidos() -> dict[str, float]:
     frame = query(
         f"""
         SELECT id,
@@ -7332,18 +7349,15 @@ def mapa_aberto_pedidos(numeros: list[str]) -> dict[str, float]:
                quitado
         FROM next_lancamento
         WHERE tipo = 'receber'
-          AND {_PEDIDO_NO_HISTORICO} IN ({marcas})
-        """,
-        tuple(chaves),
+          AND {_PEDIDO_NO_HISTORICO} <> ''
+        """
     )
-    garantir_pedido_detalhe()
     totais = query(
-        f"""
+        """
         SELECT codvenda, valor_total
         FROM next_pedido_detalhe
-        WHERE codvenda IN ({marcas})
-        """,
-        tuple(chaves),
+        WHERE COALESCE(valor_total, 0) <> 0
+        """
     )
     total_por: dict[str, float] = {}
     if not totais.empty:
@@ -7359,13 +7373,19 @@ def mapa_aberto_pedidos(numeros: list[str]) -> dict[str, float]:
     return saida
 
 
-def mapa_aberto_os_oficina(numeros: list[str]) -> dict[str, float]:
+def mapa_aberto_pedidos(numeros: list[str]) -> dict[str, float]:
     chaves = _chaves_unicas(numeros)
     if not chaves:
         return {}
-    marcas = ", ".join("?" for _ in chaves)
+    garantir_pedido_detalhe()
+    completo = _indice_aberto_pedidos()
+    return {chave: completo[chave] for chave in chaves if chave in completo}
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _indice_aberto_os() -> dict[str, float]:
     frame = query(
-        f"""
+        """
         SELECT id,
                ltrim(CAST(os AS text), '0') AS os,
                COALESCE(valor, 0) AS valor,
@@ -7373,15 +7393,22 @@ def mapa_aberto_os_oficina(numeros: list[str]) -> dict[str, float]:
                quitado
         FROM oficina_financeiro
         WHERE lower(COALESCE(tipo, '')) = 'receita'
-          AND ltrim(CAST(os AS text), '0') IN ({marcas})
-        """,
-        tuple(chaves),
+          AND os IS NOT NULL
+        """
     )
     saida = {}
     for chave, titulos in _grupos_aberto(frame, "os").items():
         _, aberto = _pago_aberto_titulos(titulos, None)
         saida[chave] = aberto
     return saida
+
+
+def mapa_aberto_os_oficina(numeros: list[str]) -> dict[str, float]:
+    chaves = _chaves_unicas(numeros)
+    if not chaves:
+        return {}
+    completo = _indice_aberto_os()
+    return {chave: completo[chave] for chave in chaves if chave in completo}
 
 
 def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") -> str:
@@ -7398,6 +7425,7 @@ def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") 
     return _svg_rotulo("\n".join(partes))
 
 
+@lru_cache(maxsize=4096)
 def _svg_rotulo(texto: str) -> str:
     linhas = [parte.strip() for parte in str(texto or "").split("\n") if parte.strip()]
     if not linhas:
@@ -7427,21 +7455,92 @@ def com_aberto(numeros: list[str], mapa: dict[str, float], prefixo: str = "") ->
     return [rotulo_numero_aberto(numero, mapa, prefixo) for numero in numeros]
 
 
+def rotulo_uma_linha(texto: str, mapa: dict[str, float], prefixo: str = "") -> str:
+    partes = []
+    for parte in str(texto or "").split(","):
+        numero = _chave_numero(parte)
+        if not numero:
+            continue
+        nome = f"{prefixo} {numero}".strip()
+        if numero in mapa:
+            partes.append(f"{nome} · {brl(mapa[numero])}")
+        else:
+            partes.append(nome)
+    return " · ".join(partes)
+
+
+def com_uma_linha(numeros: list[str], mapa: dict[str, float], prefixo: str = "") -> list[str]:
+    return [rotulo_uma_linha(numero, mapa, prefixo) for numero in numeros]
+
+
+def _total_divida_linha(
+    quitado: bool,
+    saldo_documento: float,
+    pedido: str,
+    os_oficina: str,
+    mapa_pedido: dict[str, float],
+    mapa_os: dict[str, float],
+) -> float:
+    if quitado:
+        return 0.0
+    saldo = round(max(0.0, float(saldo_documento)), 2)
+    pedido_aberto = _soma_em_aberto(pedido, mapa_pedido)
+    os_aberto = _soma_em_aberto(os_oficina, mapa_os)
+    if pedido_aberto > 0.004 or os_aberto > 0.004:
+        return max(saldo, round(pedido_aberto + os_aberto, 2))
+    return saldo
+
+
 def coluna_rotulo(titulo: str, largura, ajuda: str):
     return st.column_config.ImageColumn(titulo, width=largura, help=ajuda)
 
 
-def destacar_rotulo_documento(tabela):
-    nomes = [nome for nome in ("Pedido", "O.S. NeXT", "O.S. Oficina") if nome in tabela.columns]
-    if not nomes:
-        return tabela
-    estilo = tabela if not isinstance(tabela, pd.DataFrame) else tabela.style
+def _sem_vazio(rotulos: list[str]) -> list:
+    return [valor or None for valor in rotulos]
 
-    def tinta(valor):
-        return "color: #0c6b4d; font-weight: 600" if str(valor or "").strip() else ""
 
-    pintar = getattr(estilo, "map", None) or estilo.applymap
-    return pintar(tinta, subset=nomes)
+def coluna_numero(leve: bool, titulo: str, largura, ajuda: str, ao_clicar, chave: str):
+    if not leve:
+        return coluna_rotulo(titulo, largura, ajuda)
+    return st.column_config.ButtonColumn(
+        titulo,
+        width=largura,
+        help=ajuda,
+        on_click=ao_clicar,
+        key=chave,
+    )
+
+
+_COLUNAS_ROTULO = {"Pedido", "O.S. NeXT", "O.S. Oficina"}
+_COLUNAS_GRADE = _COLUNAS_ROTULO | {"Documento", "Ver documento", "Baixar", "Reabrir baixa", "Excluir"}
+_CHAVES_GRADE = (
+    "nx_grade_recentes",
+    "nx_grade_notas",
+    "nx_grade_lancamento_receber",
+    "nx_grade_lancamento_pagar",
+    "nx_ids_vencidas_grade",
+    "nx_ids_avencer_grade",
+)
+
+
+def _limpar_selecao_grades() -> None:
+    vazio = {"selection": {"rows": [], "columns": [], "cells": []}}
+    for chave in _CHAVES_GRADE:
+        if chave in st.session_state:
+            st.session_state[chave] = vazio
+
+
+def _pausar_listas_financeiras() -> bool:
+    return bool(
+        st.session_state.get("next_baixa_id")
+        or st.session_state.get("nx_excluir_id")
+        or st.session_state.get("nx_baixa_docs")
+        or st.session_state.get("fin_baixa_id")
+        or st.session_state.get("nx_os_da_conta")
+        or st.session_state.get("nx_pedido_da_conta")
+        or (st.session_state.get("otop_numero") and not st.session_state.get("nx_cli_cliente"))
+        or str(st.session_state.get("ultimas_lista") or "").startswith("next")
+    )
 
 
 def _celula_da_grade(chave: str) -> tuple[int, str] | None:
@@ -7461,7 +7560,7 @@ def _celula_da_grade(chave: str) -> tuple[int, str] | None:
     except (TypeError, ValueError, IndexError):
         return None
     st.session_state[chave] = {"selection": {"rows": [], "columns": [], "cells": []}}
-    if coluna not in {"Pedido", "O.S. NeXT", "O.S. Oficina"}:
+    if coluna not in _COLUNAS_GRADE:
         return None
     marca = (chave, linha, coluna)
     if st.session_state.get("nx_celula_vista") == marca:
@@ -7491,6 +7590,51 @@ def _abrir_rotulo_clicado(
     numero = str(numeros[linha] or "").strip()
     if numero:
         abrir(numero)
+
+
+def _armar_exclusao(conta_id: int, origem: str) -> None:
+    st.session_state.nx_baixa_origem = origem
+    st.session_state.nx_excluir_id = int(conta_id)
+    st.session_state.nx_excluir_doc = None
+    st.session_state.next_baixa_id = None
+    st.session_state.next_baixa_ver = False
+    st.session_state.next_baixa_reabrir = False
+    st.session_state.fin_baixa_id = None
+    st.session_state.nx_baixa_docs = None
+    _limpar_selecao_grades()
+
+
+def _despachar_clique_grade(
+    linha: int,
+    coluna: str,
+    *,
+    ids: list[int],
+    pedidos: list[str],
+    os_next: list[str],
+    os_oficina: list[str],
+    origem: str = "painel",
+    fechar_notas: bool = False,
+) -> None:
+    if coluna in _COLUNAS_ROTULO:
+        _abrir_rotulo_clicado(linha, coluna, pedidos, os_next, os_oficina)
+        return
+    if coluna == "Documento":
+        _abrir_lancamento_por_indice(linha)
+        return
+    if coluna == "Excluir":
+        if usuario_admin() and isinstance(linha, int) and 0 <= linha < len(ids):
+            _armar_exclusao(int(ids[linha]), origem)
+        return
+    if not isinstance(linha, int) or not 0 <= linha < len(ids):
+        return
+    if coluna == "Ver documento":
+        abrir_baixa_next(int(ids[linha]), False, True, origem)
+    elif coluna == "Reabrir baixa":
+        abrir_baixa_next(int(ids[linha]), True, False, origem)
+    elif coluna == "Baixar":
+        abrir_baixa_next(int(ids[linha]), False, False, origem)
+        if fechar_notas:
+            fechar_notas_cliente()
 
 
 def rotulo_os(numeros: list[str]) -> list[str]:
@@ -7535,7 +7679,7 @@ def abrir_os_oficina(numero: str) -> None:
     st.session_state.nx_pedido_da_conta = False
     st.session_state.nx_os_da_conta = False
     st.session_state.otop_numero = None
-    st.rerun()
+    st.rerun(scope="app")
 
 
 def abrir_documento_next(tipo: str, numero: str) -> None:
@@ -7829,6 +7973,27 @@ def click_pedido_recentes() -> None:
 
 def click_pedido_lancamento() -> None:
     click_pedido_da_lista("nx_pedidos_lancamento", "nx_click_pedido_grade")
+
+
+def _clique_os(chave_numeros: str, chave_click: str, oficina: bool):
+    def acao() -> None:
+        click = st.session_state.get(chave_click)
+        numeros = list(st.session_state.get(chave_numeros) or [])
+        if click is None:
+            return
+        try:
+            indice = click.row
+        except AttributeError:
+            indice = click["row"]
+        if isinstance(indice, int) and 0 <= indice < len(numeros):
+            numero = str(numeros[indice] or "").strip()
+            if numero:
+                if oficina:
+                    abrir_os_oficina(numero)
+                else:
+                    abrir_os_next_painel(numero)
+
+    return acao
 
 
 def _numeros_vinculo(texto: str) -> list[str]:
@@ -8285,21 +8450,17 @@ def valor_os_next(numero: str) -> float | None:
     return _numero_documento(total)
 
 
-def click_lancamento_grade() -> None:
-    click = st.session_state.get("nx_click_lancamento")
+def _abrir_lancamento_por_indice(indice: int) -> None:
     ids = list(st.session_state.get("nx_ids_lancamento") or [])
     modos = list(st.session_state.get("nx_modo_lancamento") or [])
     pedidos = list(st.session_state.get("nx_pedidos_lancamento") or [])
     oficinas = list(st.session_state.get("nx_os_oficina_lancamento") or [])
     proximas = list(st.session_state.get("nx_os_next_lancamento") or [])
-    if click is None:
-        return
-    try:
-        indice = click.row
-    except AttributeError:
-        indice = click["row"]
     if not isinstance(indice, int) or not 0 <= indice < len(ids):
         return
+    tipo_grade = "pagar" if st.session_state.get("nx_visualizar") == "Contas a pagar" else "receber"
+    st.session_state.nx_celula_vista = (f"nx_grade_lancamento_{tipo_grade}", indice, "Documento")
+    st.session_state.nx_baixa_origem = "painel"
     pedido = pedidos[indice] if indice < len(pedidos) else ""
     oficina = oficinas[indice] if indice < len(oficinas) else ""
     proxima = proximas[indice] if indice < len(proximas) else ""
@@ -8312,9 +8473,21 @@ def click_lancamento_grade() -> None:
         }
         st.session_state.next_baixa_id = None
         st.session_state.fin_baixa_id = None
+        _limpar_selecao_grades()
         return
     st.session_state.nx_baixa_docs = None
-    abrir_baixa_next(int(ids[indice]), False, ver)
+    abrir_baixa_next(int(ids[indice]), False, ver, "painel")
+
+
+def click_lancamento_grade() -> None:
+    click = st.session_state.get("nx_click_lancamento")
+    if click is None:
+        return
+    try:
+        indice = click.row
+    except AttributeError:
+        indice = click["row"]
+    _abrir_lancamento_por_indice(indice)
 
 
 def fechar_baixa_documentos() -> None:
@@ -8560,7 +8733,7 @@ def dialogo_notas_cliente() -> None:
     chave_grade = "nx_grade_notas"
     clique_rotulo = _celula_da_grade(chave_grade)
     mostrar_planilha(
-        destacar_rotulo_documento(visivel),
+        visivel,
         width="stretch",
         hide_index=True,
         height=min(420, max(160, 48 + len(visivel) * 35)),
@@ -8601,7 +8774,15 @@ def dialogo_notas_cliente() -> None:
         alt=f"Notas em aberto de {nome}",
     )
     if clique_rotulo:
-        _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
+        _despachar_clique_grade(
+            clique_rotulo[0],
+            clique_rotulo[1],
+            ids=list(st.session_state.get("nx_ids_notas") or []),
+            pedidos=pedidos,
+            os_next=os_next,
+            os_oficina=os_oficina,
+            fechar_notas=True,
+        )
 
 
 def mostrar_totais_cliente(contas: pd.DataFrame) -> None:
@@ -8686,8 +8867,17 @@ def listar_next_abertas(
         st.session_state[f"{chave_ids}_os_next"] = os_next
         st.session_state[f"{chave_ids}_os_oficina"] = os_oficina
         st.session_state[f"{chave_ids}_os_top"] = os_top
-    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
-    os_oficina_tela = com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina), "O.S.") if os_oficina else os_oficina
+    mapa_pedido = mapa_aberto_pedidos(pedidos)
+    mapa_os = mapa_aberto_os_oficina(os_oficina) if os_oficina else {}
+    leve = len(contas) > LIMITE_GRADE_IMAGEM
+    if leve:
+        pedidos_tela = com_uma_linha(pedidos, mapa_pedido, "PV")
+        os_next_tela = com_uma_linha(os_next, {}, "O.S.")
+        os_oficina_tela = com_uma_linha(os_oficina, mapa_os, "O.S.") if os_oficina else os_oficina
+    else:
+        pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
+        os_next_tela = rotulo_os(os_next)
+        os_oficina_tela = com_aberto(os_oficina, mapa_os, "O.S.") if os_oficina else os_oficina
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -8702,12 +8892,12 @@ def listar_next_abertas(
                 strict=True,
             )
         ],
-        "Pedido": pedidos_tela,
+        "Pedido": _sem_vazio(pedidos_tela) if leve else pedidos_tela,
         "Baixar": ["Baixar"] * len(contas),
     }
     if mostrar_vinculo:
-        colunas["O.S. NeXT"] = rotulo_os(os_next)
-        colunas["O.S. Oficina"] = os_oficina_tela
+        colunas["O.S. NeXT"] = _sem_vazio(os_next_tela) if leve else os_next_tela
+        colunas["O.S. Oficina"] = _sem_vazio(os_oficina_tela) if leve else os_oficina_tela
         colunas["O. TOP"] = links_os_top(os_top)
         baixar = colunas.pop("Baixar")
         colunas["Baixar"] = baixar
@@ -8727,8 +8917,8 @@ def listar_next_abertas(
         if mostrar_vinculo:
             colunas = {
                 **{chave: colunas[chave] for chave in list(colunas) if chave not in {"Baixar", "O.S. NeXT", "O.S. Oficina", "O. TOP"}},
-                "O.S. NeXT": rotulo_os(os_next),
-                "O.S. Oficina": os_oficina_tela,
+                "O.S. NeXT": _sem_vazio(os_next_tela) if leve else os_next_tela,
+                "O.S. Oficina": _sem_vazio(os_oficina_tela) if leve else os_oficina_tela,
                 "O. TOP": links_os_top(os_top),
                 "Baixar": colunas["Baixar"],
             }
@@ -8736,7 +8926,9 @@ def listar_next_abertas(
         colunas["Excluir"] = ["Excluir"] * len(contas)
     visivel = pd.DataFrame(colunas)
     exceto = {"Baixar", "Pedido", "O.S. NeXT", "O.S. Oficina", "O. TOP", "Excluir"}
-    if mostrar_dias and "Dias vencidos" in visivel.columns:
+    if leve:
+        tabela = visivel
+    elif mostrar_dias and "Dias vencidos" in visivel.columns:
         tabela = pintar_dias_vencidos(visivel, "Dias vencidos", exceto, VERMELHO if vermelho else "")
     elif vermelho:
         tabela = pintar_faixa(visivel, VERMELHO, exceto)
@@ -8747,10 +8939,13 @@ def listar_next_abertas(
         "Descrição": st.column_config.TextColumn("Descrição", width=160),
         "Vencimento": st.column_config.TextColumn("Vencimento", width="small"),
         "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width="small"),
-        "Pedido": coluna_rotulo(
+        "Pedido": coluna_numero(
+            leve,
             "Pedido",
             150,
-            "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
+            "Clique para abrir o pedido e o valor ainda em aberto.",
+            _clique_pedido(chave_pedido, chave_pedido_click),
+            chave_pedido_click,
         ),
         "Baixar": st.column_config.ButtonColumn(
             "Baixar",
@@ -8769,35 +8964,51 @@ def listar_next_abertas(
             key=f"{chave_ids}_excluir",
         )
     if mostrar_vinculo:
-        config["O.S. NeXT"] = coluna_rotulo(
+        config["O.S. NeXT"] = coluna_numero(
+            leve,
             "O.S. NeXT",
             100,
             "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
+            _clique_os(f"{chave_ids}_os_next", f"{chave_ids}_os_next_click", False),
+            f"{chave_ids}_os_next_click",
         )
-        config["O.S. Oficina"] = coluna_rotulo(
+        config["O.S. Oficina"] = coluna_numero(
+            leve,
             "O.S. Oficina",
             160,
-            "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
+            "Clique para abrir a O.S. da Oficina Integrada e o valor ainda em aberto.",
+            _clique_os(f"{chave_ids}_os_oficina", f"{chave_ids}_os_oficina_click", True),
+            f"{chave_ids}_os_oficina_click",
         )
         config["O. TOP"] = coluna_os_top()
     if mostrar_dias:
         config["Dias vencidos"] = st.column_config.NumberColumn("Dias vencidos", format="%d", width="small")
     chave_grade = f"{chave_ids}_grade"
-    clique_rotulo = _celula_da_grade(chave_grade)
-    mostrar_planilha(
-        destacar_rotulo_documento(tabela),
-        width="stretch",
-        hide_index=True,
-        height=min(480, max(160, 48 + len(contas) * 35)),
-        row_height=ALTURA_LINHA_ROTULO,
-        key=chave_grade,
-        on_select="rerun",
-        selection_mode="single-cell",
-        column_config=config,
-        alt=alt,
-    )
+    clique_rotulo = None if leve else _celula_da_grade(chave_grade)
+    opcoes_grade = {
+        "width": "stretch",
+        "hide_index": True,
+        "height": min(480, max(160, 48 + len(contas) * 35)),
+        "row_height": 36 if leve else ALTURA_LINHA_ROTULO,
+        "key": chave_grade,
+        "column_config": config,
+        "alt": alt,
+    }
+    if not leve:
+        opcoes_grade["on_select"] = "rerun"
+        opcoes_grade["selection_mode"] = "single-cell"
+    elif len(contas) > 1000:
+        opcoes_grade["lazy"] = True
+    mostrar_planilha(tabela, **opcoes_grade)
     if clique_rotulo:
-        _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
+        _despachar_clique_grade(
+            clique_rotulo[0],
+            clique_rotulo[1],
+            ids=list(st.session_state.get(chave_ids) or []),
+            pedidos=pedidos,
+            os_next=os_next,
+            os_oficina=os_oficina,
+        )
 
 
 def listar_pagar_a_vencer_por_mes(contas: pd.DataFrame, total_lista) -> None:
@@ -8835,9 +9046,27 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
     st.session_state.nx_ids_recentes = [int(valor) for valor in contas["id"].tolist()]
     pedidos = [numero_pedido_texto(valor) for valor in contas["descricao"].tolist()]
     st.session_state.nx_pedidos_recentes = pedidos
-    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
+    leve = len(contas) > LIMITE_GRADE_IMAGEM
+    mapa_pedido = mapa_aberto_pedidos(pedidos)
     os_next: list[str] = []
     os_oficina: list[str] = []
+    if mostrar_vinculo:
+        os_next, os_oficina, os_top = rotulos_os_pedido(pedidos)
+        st.session_state.nx_os_next_recentes = os_next
+        st.session_state.nx_os_oficina_recentes = os_oficina
+        st.session_state.nx_os_top_recentes = os_top
+        mapa_os = mapa_aberto_os_oficina(os_oficina)
+    else:
+        os_top = []
+        mapa_os = {}
+    if leve:
+        pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
+        os_next_tela = _sem_vazio(com_uma_linha(os_next, {}, "O.S."))
+        os_oficina_tela = _sem_vazio(com_uma_linha(os_oficina, mapa_os, "O.S."))
+    else:
+        pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
+        os_next_tela = rotulo_os(os_next)
+        os_oficina_tela = com_aberto(os_oficina, mapa_os, "O.S.")
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -8848,18 +9077,14 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
         "Reabrir baixa": ["Reabrir baixa"] * len(contas),
     }
     if mostrar_vinculo:
-        os_next, os_oficina, os_top = rotulos_os_pedido(pedidos)
-        st.session_state.nx_os_next_recentes = os_next
-        st.session_state.nx_os_oficina_recentes = os_oficina
-        st.session_state.nx_os_top_recentes = os_top
         colunas = {
             "Código": colunas["Código"],
             "Descrição": colunas["Descrição"],
             "Pagamento": colunas["Pagamento"],
             "Valor pago": colunas["Valor pago"],
             "Pedido": pedidos_tela,
-            "O.S. NeXT": rotulo_os(os_next),
-            "O.S. Oficina": com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina), "O.S."),
+            "O.S. NeXT": os_next_tela,
+            "O.S. Oficina": os_oficina_tela,
             "O. TOP": links_os_top(os_top),
             "Ver documento": colunas["Ver documento"],
             "Reabrir baixa": colunas["Reabrir baixa"],
@@ -8872,10 +9097,13 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
         "Descrição": st.column_config.TextColumn("Descrição", width=160),
         "Pagamento": st.column_config.TextColumn("Pagamento", width="small"),
         "Valor pago": st.column_config.NumberColumn("Valor pago", format="R$ %.2f", width="small"),
-        "Pedido": coluna_rotulo(
+        "Pedido": coluna_numero(
+            leve,
             "Pedido",
             150,
-            "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
+            "Clique para abrir o pedido e o valor ainda em aberto.",
+            click_pedido_recentes,
+            "nx_click_pedido_recentes",
         ),
         "Ver documento": st.column_config.ButtonColumn(
             "Ver documento",
@@ -8896,40 +9124,58 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
             "Excluir",
             width="small",
             help="Exclui este documento de contas a pagar. Somente o administrador.",
-            on_click=_clique_excluir_pagar("nx_ids_recentes", "nx_click_excluir_recentes"),
+            on_click=_clique_excluir_pagar("nx_ids_recentes", "nx_click_excluir_recentes", "recentes"),
             key="nx_click_excluir_recentes",
         )
     if mostrar_vinculo:
-        config["O.S. NeXT"] = coluna_rotulo(
+        config["O.S. NeXT"] = coluna_numero(
+            leve,
             "O.S. NeXT",
             100,
             "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
+            _clique_os("nx_os_next_recentes", "nx_click_os_next_recentes", False),
+            "nx_click_os_next_recentes",
         )
-        config["O.S. Oficina"] = coluna_rotulo(
+        config["O.S. Oficina"] = coluna_numero(
+            leve,
             "O.S. Oficina",
             160,
-            "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
+            "Clique para abrir a O.S. da Oficina Integrada e o valor ainda em aberto.",
+            _clique_os("nx_os_oficina_recentes", "nx_click_os_oficina_recentes", True),
+            "nx_click_os_oficina_recentes",
         )
         config["O. TOP"] = coluna_os_top()
     chave_grade = "nx_grade_recentes"
-    clique_rotulo = _celula_da_grade(chave_grade)
-    mostrar_planilha(
-        destacar_rotulo_documento(visivel),
-        width="stretch",
-        hide_index=True,
-        height=min(480, max(160, 48 + len(contas) * 35)),
-        row_height=ALTURA_LINHA_ROTULO,
-        key=chave_grade,
-        on_select="rerun",
-        selection_mode="single-cell",
-        column_config=config,
-        alt="Documentos baixados do Next",
-    )
+    clique_rotulo = None if leve else _celula_da_grade(chave_grade)
+    opcoes_grade = {
+        "width": "stretch",
+        "hide_index": True,
+        "height": min(480, max(160, 48 + len(contas) * 35)),
+        "row_height": 36 if leve else ALTURA_LINHA_ROTULO,
+        "key": chave_grade,
+        "column_config": config,
+        "alt": "Documentos baixados do Next",
+    }
+    if not leve:
+        opcoes_grade["on_select"] = "rerun"
+        opcoes_grade["selection_mode"] = "single-cell"
+    elif len(contas) > 1000:
+        opcoes_grade["lazy"] = True
+    mostrar_planilha(visivel, **opcoes_grade)
     if clique_rotulo:
-        _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
+        _despachar_clique_grade(
+            clique_rotulo[0],
+            clique_rotulo[1],
+            ids=list(st.session_state.get("nx_ids_recentes") or []),
+            pedidos=pedidos,
+            os_next=os_next,
+            os_oficina=os_oficina,
+            origem="recentes",
+        )
 
 
-def abrir_baixa_next(conta_id: int, reabrir: bool = False, ver: bool = False) -> None:
+def abrir_baixa_next(conta_id: int, reabrir: bool = False, ver: bool = False, origem: str = "painel") -> None:
+    st.session_state.nx_baixa_origem = origem
     st.session_state.next_baixa_id = int(conta_id)
     st.session_state.next_baixa_reabrir = bool(reabrir)
     st.session_state.next_baixa_ver = bool(ver)
@@ -8937,12 +9183,14 @@ def abrir_baixa_next(conta_id: int, reabrir: bool = False, ver: bool = False) ->
     st.session_state.nx_pedido_da_conta = False
     st.session_state.nx_os_da_conta = False
     st.session_state.otop_numero = None
+    _limpar_selecao_grades()
 
 
 def fechar_baixa_next() -> None:
     st.session_state.next_baixa_id = None
     st.session_state.next_baixa_reabrir = False
     st.session_state.next_baixa_ver = False
+    st.session_state.nx_baixa_origem = None
     st.session_state.baixa_estorno = None
     st.session_state.nx_excluir_doc = None
 
@@ -9073,7 +9321,7 @@ def _recalcular_next(conta_id: int, saldo: float, dias: int | None, aplicar_juro
     st.session_state[f"nx_multa_{conta_id}"] = multa
 
 
-def _preparar_baixa_next(conta_id: int, linha: pd.Series, reabrir: bool) -> None:
+def _preparar_baixa_next(conta_id: int, linha: pd.Series, reabrir: bool, *, cruzar: bool = True) -> None:
     if st.session_state.get("next_baixa_init") == conta_id:
         return
     juros, multa, tem_salvo = _encargos_salvos(linha)
@@ -9091,7 +9339,10 @@ def _preparar_baixa_next(conta_id: int, linha: pd.Series, reabrir: bool) -> None
     obs = sem_cruzamento(obs)
     if not reabrir:
         obs = historico_para_obs(obs, valor_banco(linha["valor_pago"]), data_iso(linha["dt_pagamento"]))
-    texto, refs = cruzamento_titulo(linha, "next")
+    if cruzar:
+        texto, refs = cruzamento_titulo(linha, "next")
+    else:
+        texto, refs = "", []
     st.session_state[f"nx_cruz_{conta_id}"] = refs
     obs = juntar_obs_cruzamento(obs, texto)
     st.session_state[f"nx_juros_{conta_id}"] = float(juros)
@@ -9393,14 +9644,15 @@ def dialogo_baixa_next() -> None:
         return
     reabrir = bool(st.session_state.get("next_baixa_reabrir"))
     ver = bool(st.session_state.get("next_baixa_ver")) and not reabrir
-    _preparar_baixa_next(int(conta_id), linha, reabrir)
+    _preparar_baixa_next(int(conta_id), linha, reabrir, cruzar=not ver)
     vencimento_tela = st.session_state.get(f"nx_venc_{conta_id}", linha["vencimento"])
     dias = dias_em_atraso(vencimento_tela, "Nao")
     if ver:
         st.subheader("Documento da baixa")
         _ficha_next(linha, dias, mostrar_baixa=True)
         refs_ver = list(st.session_state.get(f"nx_cruz_{conta_id}") or [])
-        if refs_ver or MARCA_CRUZAMENTO in texto_banco(st.session_state.get(f"nx_obs_{conta_id}")):
+        obs_ver = texto_banco(st.session_state.get(f"nx_obs_{conta_id}"))
+        if refs_ver or obs_ver.strip():
             mostrar_obs_documentos(
                 f"nx_obs_{conta_id}",
                 refs_ver,
@@ -9595,7 +9847,9 @@ def tabela_next(frame: pd.DataFrame, tipo: str, destacar_dias: bool = False, exc
             on_click=_clique_excluir_pagar("nx_ids_todas", "nx_click_excluir_todas"),
             key="nx_click_excluir_todas",
         )
-    if destacar_dias and "dias_vencidos" in visivel.columns:
+    if len(visivel) > 200:
+        tabela = visivel
+    elif destacar_dias and "dias_vencidos" in visivel.columns:
         tabela = pintar_dias_vencidos(visivel, "dias_vencidos", {"Excluir"}, VERMELHO)
     elif "quitado" in visivel.columns:
         tabela = pintar_nao_pagas(visivel, {"Excluir"})
@@ -9849,7 +10103,32 @@ def _html_lancamentos(frame: pd.DataFrame, titulo: str) -> str:
     return "".join(linhas)
 
 
+def _dialogos_contas() -> None:
+    if st.session_state.get("nx_excluir_id") and not usuario_admin():
+        st.session_state.nx_excluir_id = None
+    if st.session_state.get("nx_excluir_id"):
+        dialogo_excluir_pagar()
+    elif st.session_state.get("fin_baixa_id"):
+        dialogo_baixa()
+    elif st.session_state.get("next_baixa_id"):
+        dialogo_baixa_next()
+    elif st.session_state.get("nx_baixa_docs"):
+        dialogo_baixa_documentos()
+    elif st.session_state.get("nx_os_da_conta") and st.session_state.get("cruz_doc_id"):
+        dialogo_documento_cruz()
+    elif st.session_state.get("nx_pedido_da_conta") and st.session_state.get("cruz_doc_id"):
+        dialogo_documento_cruz()
+    elif st.session_state.get("otop_numero") and not st.session_state.get("nx_cli_cliente"):
+        dialogo_os_top()
+    elif str(st.session_state.get("ultimas_lista") or "").startswith("next"):
+        dialogo_ultimas_baixas()
+
+
+@st.fragment
 def _painel_operacao_contas(tipo: str) -> None:
+    if _pausar_listas_financeiras():
+        _dialogos_contas()
+        return
     termo = ""
     params_busca: list = []
     filtro = clausula_pesquisa_next(termo, params_busca)
@@ -9867,6 +10146,7 @@ def _painel_operacao_contas(tipo: str) -> None:
             OR data_pagamento IS NOT NULL
           )
         ORDER BY data_pagamento DESC NULLS LAST, id DESC
+        LIMIT {int(LIMITE_BAIXAS_RECENTES)}
         """,
         (tipo,),
     )
@@ -10001,9 +10281,16 @@ def _painel_operacao_contas(tipo: str) -> None:
                 )
     st.html('<div id="next-recentes" style="scroll-margin-top:80px"></div>')
     st.subheader("Documentos baixados")
+    if len(recentes) >= LIMITE_BAIXAS_RECENTES:
+        texto_recentes = (
+            f"As {inteiro(LIMITE_BAIXAS_RECENTES)} baixas mais recentes deste menu, da mais nova para a mais antiga. "
+            "As mais antigas continuam na pesquisa e em Todas as contas. "
+        )
+    else:
+        texto_recentes = "Documentos já baixados neste menu, da baixa mais nova para a mais antiga. "
     st.caption(
-        "Documentos já baixados neste menu, da baixa mais nova para a mais antiga. "
-        "O valor pago é o da baixa. Ver documento abre a ficha. Reabrir baixa ajusta juros, multa e pagamento."
+        texto_recentes
+        + "O valor pago é o da baixa. Ver documento abre a ficha. Reabrir baixa ajusta juros, multa e pagamento."
     )
     if recentes.empty:
         st.info("Nenhum documento baixado neste menu.")
@@ -10012,8 +10299,16 @@ def _painel_operacao_contas(tipo: str) -> None:
         r1.metric("Documentos baixados", inteiro(len(recentes)))
         r2.metric("Valor dessas baixas", brl(recentes["valor_pago"].sum()))
         listar_next_recentes(recentes, mostrar_vinculo=tipo == "receber")
+    exp_todas = st.expander("Todas as contas", on_change="rerun")
+    if exp_todas.open:
+        with exp_todas:
+            _corpo_todas_contas(tipo, limite_recente, descricao_sql)
+    _dialogos_contas()
+
+
+def _corpo_todas_contas(tipo: str, limite_recente: str, descricao_sql: str) -> None:
+    termo = ""
     st.html('<div id="next-todas" style="scroll-margin-top:80px"></div>')
-    st.subheader("Todas as contas")
     if tipo == "receber":
         st.caption(
             "No topo ficam, por 3 dias, as contas que acabaram de vencer, da mais recente para a mais antiga. "
@@ -10033,43 +10328,45 @@ def _painel_operacao_contas(tipo: str) -> None:
         """
     )
     quitados = [str(valor) for valor in quadro_quitado.iloc[:, 0].tolist()] if not quadro_quitado.empty else ["Nao", "Sim"]
-    f1, f2, f3 = st.columns([2, 1, 1])
-    texto = f1.text_input(
-        "Pesquisar",
-        placeholder="Código, nome, nota, histórico, observação ou valor. Pode combinar.",
-        key="busca_next_fin",
-        persist_state="session",
-    )
-    quitado = f2.multiselect(
-        "Quitado",
-        quitados,
-        key="quitado_next_fin",
-        persist_state="session",
-    )
-    limite = f3.slider(
-        "Máximo de linhas",
-        50,
-        5000,
-        500,
-        50,
-        key="limite_next_fin",
-        persist_state="session",
-    )
-    d1, d2 = st.columns(2)
-    inicio = d1.date_input(
-        "Vencimento de",
-        value=None,
-        key="next_de_fin",
-        format="DD/MM/YYYY",
-        persist_state="session",
-    )
-    fim = d2.date_input(
-        "Vencimento até",
-        value=None,
-        key="next_ate_fin",
-        format="DD/MM/YYYY",
-        persist_state="session",
-    )
+    with st.form("filtro_todas_contas"):
+        f1, f2, f3 = st.columns([2, 1, 1])
+        texto = f1.text_input(
+            "Pesquisar",
+            placeholder="Código, nome, nota, histórico, observação ou valor. Pode combinar.",
+            key="busca_next_fin",
+            persist_state="session",
+        )
+        quitado = f2.multiselect(
+            "Quitado",
+            quitados,
+            key="quitado_next_fin",
+            persist_state="session",
+        )
+        limite = f3.slider(
+            "Máximo de linhas",
+            50,
+            5000,
+            500,
+            50,
+            key="limite_next_fin",
+            persist_state="session",
+        )
+        d1, d2 = st.columns(2)
+        inicio = d1.date_input(
+            "Vencimento de",
+            value=None,
+            key="next_de_fin",
+            format="DD/MM/YYYY",
+            persist_state="session",
+        )
+        fim = d2.date_input(
+            "Vencimento até",
+            value=None,
+            key="next_ate_fin",
+            format="DD/MM/YYYY",
+            persist_state="session",
+        )
+        st.form_submit_button("Aplicar filtros", type="primary")
     params: list = [tipo]
     where = " WHERE tipo = ?"
     where += clausula_pesquisa_next(termo, params)
@@ -10263,11 +10560,11 @@ def painel_contas_next() -> None:
         st.session_state.nx_busca_tipo = tipo
     buscar = bool(st.session_state.get("nx_busca_feita")) and st.session_state.get("nx_busca_tipo") == tipo
     frame = pd.DataFrame()
-    if buscar:
+    if buscar and not _pausar_listas_financeiras():
         where, params = _where_lancamento(tipo)
         frame = query(
             f"""
-            SELECT codigo, duplicata, vencimento, nome, historico, data_pagamento,
+            SELECT codigo, duplicata, vencimento, nome, historico, obs_conta, data_pagamento,
                    valor_baixa, COALESCE(valor_liquido, 0) AS valor_liquido,
                    COALESCE(valor_pago, 0) AS valor_pago, quitado, id
             FROM next_lancamento
@@ -10296,8 +10593,58 @@ def painel_contas_next() -> None:
             for vencimento, flag in zip(frame["vencimento"], quitado_flag, strict=True)
         ]
         mascara_vencido = pd.Series([dia is not None for dia in dias_resultado], index=divida.index)
-        vencido_valor = float(divida[mascara_vencido].sum()) if len(divida) else 0.0
-        aberto_valor = float(divida[~mascara_vencido].sum()) if len(divida) else 0.0
+        pedidos = [numero_pedido_texto(valor) for valor in frame["historico"].tolist()]
+        st.session_state.nx_ids_lancamento = [int(valor) for valor in frame["id"].tolist()]
+        st.session_state.nx_modo_lancamento = ["ver" if flag else "baixar" for flag in quitado_flag]
+        st.session_state.nx_pedidos_lancamento = pedidos
+        leve = len(frame) > LIMITE_GRADE_IMAGEM
+        mapa_pedido = mapa_aberto_pedidos(pedidos)
+        if tipo == "receber":
+            os_next, os_oficina, os_top = rotulos_os_pedido(pedidos)
+            st.session_state.nx_os_next_lancamento = os_next
+            st.session_state.nx_os_oficina_lancamento = os_oficina
+            st.session_state.nx_os_top_lancamento = os_top
+            mapa_oficina = mapa_aberto_os_oficina(os_oficina)
+        else:
+            os_next = []
+            os_oficina = [""] * len(quitado_flag)
+            os_top = []
+            mapa_oficina = {}
+        if leve:
+            pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
+            os_next_tela = _sem_vazio(com_uma_linha(os_next, {}, "O.S."))
+            os_oficina_tela = _sem_vazio(com_uma_linha(os_oficina, mapa_oficina, "O.S."))
+        else:
+            pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
+            os_next_tela = rotulo_os(os_next)
+            os_oficina_tela = com_aberto(os_oficina, mapa_oficina, "O.S.")
+        if tipo == "receber":
+            totais_divida = [
+                _total_divida_linha(
+                    bool(flag),
+                    round(max(0.0, float(valor) - float(recebido)), 2),
+                    pedido,
+                    oficina,
+                    mapa_pedido,
+                    mapa_oficina,
+                )
+                for flag, valor, recebido, pedido, oficina in zip(
+                    quitado_flag,
+                    divida.tolist(),
+                    pago.tolist(),
+                    pedidos,
+                    os_oficina,
+                    strict=True,
+                )
+            ]
+        else:
+            totais_divida = [
+                0.0 if flag else round(max(0.0, float(valor) - float(recebido)), 2)
+                for flag, valor, recebido in zip(quitado_flag, divida.tolist(), pago.tolist(), strict=True)
+            ]
+        serie_total = pd.Series(totais_divida, index=divida.index)
+        vencido_valor = float(serie_total[mascara_vencido].sum()) if len(serie_total) else 0.0
+        aberto_valor = float(serie_total[~mascara_vencido].sum()) if len(serie_total) else 0.0
         titulo_busca, total_vencido, total_aberto = st.columns([2.2, 1.5, 1.7], vertical_alignment="center")
         titulo_busca.markdown(f"**Registros encontrados ({inteiro(len(frame))})**")
         total_vencido.markdown(
@@ -10306,11 +10653,6 @@ def painel_contas_next() -> None:
         total_aberto.markdown(
             f"**Não vencidos** {inteiro(int((~mascara_vencido).sum()))} · {brl(aberto_valor)}"
         )
-        pedidos = [numero_pedido_texto(valor) for valor in frame["historico"].tolist()]
-        st.session_state.nx_ids_lancamento = [int(valor) for valor in frame["id"].tolist()]
-        st.session_state.nx_modo_lancamento = ["ver" if flag else "baixar" for flag in quitado_flag]
-        st.session_state.nx_pedidos_lancamento = pedidos
-        pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
         grade = {
             "Código": frame["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
             "Duplicata": frame["duplicata"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -10318,34 +10660,16 @@ def painel_contas_next() -> None:
             "Dias vencidos": dias_resultado,
             "Nome/Razão Social": frame["nome"].map(lambda valor: texto_limpo(valor) or "—"),
             "Histórico Lançamento": frame["historico"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Observação": frame["obs_conta"].map(texto_banco),
             "Data pagto.": frame["data_pagamento"].map(data_br),
-            "Valor da dívida": divida,
             "Valor da Baixa": pago.where(pago > 0, baixa_planilha),
             "Pedido": pedidos_tela,
         }
         if tipo == "receber":
-            os_next, os_oficina, os_top = rotulos_os_pedido(pedidos)
-            st.session_state.nx_os_next_lancamento = os_next
-            st.session_state.nx_os_oficina_lancamento = os_oficina
-            st.session_state.nx_os_top_lancamento = os_top
-            mapa_oficina = mapa_aberto_os_oficina(os_oficina)
-            grade["O.S. NeXT"] = rotulo_os(os_next)
-            grade["O.S. Oficina"] = com_aberto(os_oficina, mapa_oficina, "O.S.")
+            grade["O.S. NeXT"] = os_next_tela
+            grade["O.S. Oficina"] = os_oficina_tela
             grade["O. TOP"] = os_top
-        else:
-            os_next = []
-            os_oficina = [""] * len(quitado_flag)
-            mapa_oficina = {}
-        grade["Valor total da dívida"] = [
-            round(
-                (0.0 if flag else round(max(0.0, float(valor) - float(recebido)), 2))
-                + _soma_em_aberto(oficina, mapa_oficina),
-                2,
-            )
-            for flag, valor, recebido, oficina in zip(
-                quitado_flag, divida.tolist(), pago.tolist(), os_oficina, strict=True
-            )
-        ]
+        grade["Valor total da dívida"] = totais_divida
         grade["Documento"] = ["Ver documento" if flag else "Baixar" for flag in quitado_flag]
         if tipo == "pagar" and usuario_admin():
             rotulos_excluir = [None if flag else "Excluir" for flag in quitado_flag]
@@ -10353,33 +10677,23 @@ def painel_contas_next() -> None:
                 grade["Excluir"] = rotulos_excluir
         visivel = pd.DataFrame(grade)
         st.caption(
-            "Valor da dívida é o valor do lançamento. Valor da Baixa é o valor pago neste painel. "
-            "Pedido abre o pedido de venda e mostra o número em cima do valor ainda em aberto. "
-            "O mesmo vale para a O.S. da Oficina Integrada. "
-            "Valor total da dívida soma o que este documento ainda deve com o que a O.S. vinculada ainda deve. "
-            "Baixar abre juros, multa e o pagamento. "
-                "Ver documento abre a ficha do que já foi baixado."
-                + (
-                    " O.S. NeXT abre a ordem no NeXT. O.S. Oficina abre a ordem na Oficina Integrada. "
-                    "O. TOP abre o painel da Oficina Top para procurar a O.S. citada como OS # na observação. "
-                "Nas contas em aberto, o valor da dívida é o total das vendas menos o desconto e menos o pagamento parcial. "
-                "Quem não pagou nada fica com o líquido do pedido. A diferença lançada como juros foi retirada. "
-                "O botão de juros calcula esse acréscimo de novo. "
-                "O número de dias fica em destaque."
+            "Observação é o texto de dscobservacoes, ao lado do histórico. "
+            "Valor da Baixa é o valor pago neste painel. "
+            "Valor total da dívida é o pedido em aberto mais a O.S. em aberto. "
+            "Se o documento já reúne os dois, a O.S. não entra outra vez. "
+            "Baixar abre juros, multa e o pagamento. Ver documento abre a ficha do que já foi baixado."
+            + (
+                " Pedido, O.S. NeXT e O.S. Oficina abrem o documento. "
+                "O. TOP abre o painel da Oficina Top."
                 if tipo == "receber"
                 else ""
-            )
-            + (
-                " A lista começa pelas vencidas, da mais antiga para a mais recente. "
-                "Depois vêm as em aberto, do próximo vencimento para o mais distante. "
-                "Por último as pagas, da baixa mais recente para a mais antiga."
             )
         )
         tabela = visivel
         if tipo == "receber" and "O. TOP" in visivel.columns:
             tabela = visivel.copy()
             tabela["O. TOP"] = links_os_top(tabela["O. TOP"].tolist())
-        if "Dias vencidos" in visivel.columns:
+        if not leve and "Dias vencidos" in visivel.columns:
             tabela = pintar_dias_vencidos(
                 tabela,
                 "Dias vencidos",
@@ -10387,47 +10701,51 @@ def painel_contas_next() -> None:
                 VERMELHO,
             )
         chave_grade = f"nx_grade_lancamento_{tipo}"
-        clique_rotulo = _celula_da_grade(chave_grade)
-        mostrar_planilha(
-            destacar_rotulo_documento(tabela),
-            width="stretch",
-            hide_index=True,
-            height=420,
-            row_height=ALTURA_LINHA_ROTULO,
-            key=chave_grade,
-            on_select="rerun",
-            selection_mode="single-cell",
-            column_config={
+        clique_rotulo = None if leve else _celula_da_grade(chave_grade)
+        config_grade = {
                 "Código": st.column_config.TextColumn("Código", width=64),
                 "Duplicata": st.column_config.TextColumn("Duplicata", width=72),
                 "Data Vencto.": st.column_config.TextColumn("Data Vencto.", width=86),
                 "Dias vencidos": st.column_config.NumberColumn("Dias vencidos", format="%d", width=56),
                 "Nome/Razão Social": st.column_config.TextColumn("Nome/Razão Social", width=140),
                 "Histórico Lançamento": st.column_config.TextColumn("Histórico Lançamento", width=160),
+                "Observação": st.column_config.TextColumn(
+                    "Observação",
+                    width=220,
+                    help="Texto de dscobservacoes, como está no lançamento.",
+                ),
                 "Data pagto.": st.column_config.TextColumn("Data pagto.", width=78),
-                "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width=86),
                 "Valor da Baixa": st.column_config.NumberColumn("Valor da Baixa", format="R$ %.2f", width=82),
-                "Pedido": coluna_rotulo(
+                "Pedido": coluna_numero(
+                    leve,
                     "Pedido",
                     150,
-                    "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
+                    "Clique para abrir o pedido e o valor ainda em aberto.",
+                    click_pedido_lancamento,
+                    "nx_click_pedido_grade",
                 ),
-                "O.S. NeXT": coluna_rotulo(
+                "O.S. NeXT": coluna_numero(
+                    leve,
                     "O.S. NeXT",
                     100,
                     "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
+                    _clique_os("nx_os_next_lancamento", "nx_click_os_next_lancamento", False),
+                    "nx_click_os_next_lancamento",
                 ),
-                "O.S. Oficina": coluna_rotulo(
+                "O.S. Oficina": coluna_numero(
+                    leve,
                     "O.S. Oficina",
                     160,
-                    "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
+                    "Clique para abrir a O.S. da Oficina Integrada e o valor ainda em aberto.",
+                    _clique_os("nx_os_oficina_lancamento", "nx_click_os_oficina_lancamento", True),
+                    "nx_click_os_oficina_lancamento",
                 ),
                 "O. TOP": coluna_os_top(52),
                 "Valor total da dívida": st.column_config.NumberColumn(
                     "Valor total da dívida",
                     format="R$ %.2f",
                     width=110,
-                    help="O que este documento ainda deve, somado ao que a O.S. vinculada ainda deve.",
+                    help="Pedido em aberto mais O.S. em aberto. O documento que já contém os dois não soma a O.S. de novo.",
                 ),
                 "Documento": st.column_config.ButtonColumn(
                     "Documento",
@@ -10444,11 +10762,35 @@ def painel_contas_next() -> None:
                     on_click=_clique_excluir_pagar("nx_ids_lancamento", "nx_click_excluir_lancamento"),
                     key="nx_click_excluir_lancamento",
                 ),
-            },
-            alt="Lançamentos a pagar e receber",
-        )
+        }
+        if tipo != "receber":
+            config_grade.pop("O.S. NeXT", None)
+            config_grade.pop("O.S. Oficina", None)
+            config_grade.pop("O. TOP", None)
+        opcoes_grade = {
+            "width": "stretch",
+            "hide_index": True,
+            "height": 420,
+            "row_height": 36 if leve else ALTURA_LINHA_ROTULO,
+            "key": chave_grade,
+            "column_config": config_grade,
+            "alt": "Lançamentos a pagar e receber",
+        }
+        if not leve:
+            opcoes_grade["on_select"] = "rerun"
+            opcoes_grade["selection_mode"] = "single-cell"
+        elif len(frame) > 1000:
+            opcoes_grade["lazy"] = True
+        mostrar_planilha(tabela, **opcoes_grade)
         if clique_rotulo:
-            _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
+            _despachar_clique_grade(
+                clique_rotulo[0],
+                clique_rotulo[1],
+                ids=list(st.session_state.get("nx_ids_lancamento") or []),
+                pedidos=pedidos,
+                os_next=os_next,
+                os_oficina=os_oficina,
+            )
         i1, i2, i3 = st.columns([1, 1, 2])
         i1.download_button(
             "Excel",
@@ -10482,24 +10824,6 @@ def painel_contas_next() -> None:
                 quitado = conta is not None and str(conta["quitado"] or "").strip().casefold() == "sim"
                 abrir_baixa_next(int(achado.iat[0, 0]), False, quitado)
     _painel_operacao_contas(tipo)
-    if st.session_state.get("nx_excluir_id") and not usuario_admin():
-        st.session_state.nx_excluir_id = None
-    if st.session_state.get("nx_excluir_id"):
-        dialogo_excluir_pagar()
-    elif st.session_state.get("fin_baixa_id"):
-        dialogo_baixa()
-    elif st.session_state.get("next_baixa_id"):
-        dialogo_baixa_next()
-    elif st.session_state.get("nx_baixa_docs"):
-        dialogo_baixa_documentos()
-    elif st.session_state.get("nx_os_da_conta") and st.session_state.get("cruz_doc_id"):
-        dialogo_documento_cruz()
-    elif st.session_state.get("nx_pedido_da_conta") and st.session_state.get("cruz_doc_id"):
-        dialogo_documento_cruz()
-    elif st.session_state.get("otop_numero") and not st.session_state.get("nx_cli_cliente"):
-        dialogo_os_top()
-    elif str(st.session_state.get("ultimas_lista") or "").startswith("next"):
-        dialogo_ultimas_baixas()
 
 
 def abrir_financeiro_vinculado(termo: str) -> None:
