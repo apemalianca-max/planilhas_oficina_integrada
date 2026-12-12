@@ -6904,6 +6904,7 @@ def garantir_os_detalhe() -> None:
             ("entrada", "text"),
             ("aprovacao", "date"),
             ("observacoes", "text"),
+            ("diagnostico", "text"),
         ):
             conn.execute(text(f"ALTER TABLE next_os ADD COLUMN IF NOT EXISTS {coluna} {tipo}"))
     st.session_state.os_detalhe_ok = True
@@ -12454,7 +12455,7 @@ def html_documento_next(tipo: str, codigo: str) -> str:
         cab = query(
             """
             SELECT codigo, emissao, cliente, tipo, funcionario, veiculo, chassi, status, baixa,
-                   total_produtos, total_servicos, total, problema, observacoes
+                   total_produtos, total_servicos, total, problema, observacoes, diagnostico
             FROM next_os
             WHERE codigo = ?
             """,
@@ -12472,6 +12473,7 @@ def html_documento_next(tipo: str, codigo: str) -> str:
             ("Tipo", texto_limpo(linha["tipo"]) if linha is not None else ""),
             ("Status", texto_limpo(linha["status"]) if linha is not None else ""),
             ("Problema", texto_limpo(linha["problema"]) if linha is not None else ""),
+            ("Serviços", texto_limpo(linha["diagnostico"]) if linha is not None else ""),
         ]
         obs = texto_limpo(linha["observacoes"]) if linha is not None else ""
         grade = _grade_produtos_os(codigo)
@@ -12906,7 +12908,7 @@ def ficha_os(codigo: str) -> None:
         """
         SELECT codigo, emissao, cliente, tipo, funcionario, veiculo, chassi, status, baixa,
                total_produtos, total_servicos, total, codcli, hora_emissao, hora_baixa,
-               problema, entrada, aprovacao, observacoes
+               problema, entrada, aprovacao, observacoes, diagnostico
         FROM next_os
         WHERE codigo = ?
         """,
@@ -13032,10 +13034,28 @@ def ficha_os(codigo: str) -> None:
             )
     with servicos:
         st.metric("Total de serviços", brl(linha["total_servicos"]))
-        st.info(
-            "O relatório de ordens de serviço trouxe o total de serviços, sem cada serviço lançado.",
-            title="Serviços",
-        )
+        diagnostico = texto_limpo(linha["diagnostico"])
+        if diagnostico:
+            st.text_area(
+                "Serviço cobrado",
+                value=diagnostico,
+                height=160,
+                disabled=True,
+                key=f"os_{chave}_diag",
+            )
+            st.caption(
+                "O texto é o da coluna Diagnóstico da tabela de ordens do NeXT. "
+                "O valor cobrado é o total de serviços da ordem."
+            )
+        else:
+            valor_servico = linha["total_servicos"]
+            tem_valor = valor_servico is not None and not pd.isna(valor_servico) and float(valor_servico) != 0
+            st.info(
+                "Esta ordem tem o total de serviços, sem a descrição do serviço na tabela de ordens."
+                if tem_valor
+                else "Esta ordem não tem serviço cobrado na tabela de ordens.",
+                title="Serviços",
+            )
     with st.container(border=True):
         st.markdown("**Totais**")
         t1, t2, t3 = st.columns(3)
