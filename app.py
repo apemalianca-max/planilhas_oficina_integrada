@@ -317,6 +317,34 @@ def contem_termo(serie: pd.Series, termo: str) -> pd.Series:
     return serie.fillna("").astype(str).map(sem_acento).str.contains(alvo, regex=False)
 
 
+def numero_exato_busca(texto: str) -> str:
+    bruto = (texto or "").strip()
+    if not bruto:
+        return ""
+    limpo = re.sub(r"[\s.#-]", "", bruto)
+    if limpo.isdigit():
+        return str(int(limpo))
+    return ""
+
+
+def card_numero_exato(titulo: str, chave: str, ajuda: str) -> str:
+    with st.container(border=True):
+        st.markdown(f"**{titulo}**")
+        digitado = st.text_input(
+            titulo,
+            key=chave,
+            placeholder="Só o número",
+            label_visibility="collapsed",
+            help=ajuda,
+        )
+        numero = numero_exato_busca(digitado)
+        if (digitado or "").strip() and not numero:
+            st.caption("Digite só o número, sem texto.")
+        elif numero:
+            st.caption("Este número é exato e pode ser usado junto com o campo de pesquisa.")
+    return numero
+
+
 def termos_busca(texto: str) -> list[str]:
     bruto = sem_acento(texto.strip())
     if not bruto:
@@ -879,6 +907,11 @@ def aba_os() -> None:
     inicio = f3.date_input("Entrada de", value=None, key="os_de", format="DD/MM/YYYY")
     fim = f4.date_input("Entrada até", value=None, key="os_ate", format="DD/MM/YYYY")
     limite = st.slider("Máximo de O.S.", 10, 200, 40, 10, key="limite_os")
+    numero_os_exato = card_numero_exato(
+        "Número exato da O.S.",
+        "ofi_num_os",
+        "Acha só essa O.S. da Oficina Integrada. O campo de pesquisa continua valendo ao mesmo tempo.",
+    )
 
     params: list = []
     where = " WHERE 1=1"
@@ -904,6 +937,9 @@ def aba_os() -> None:
     where += filtro_produto
     where += date_clause("data_entrada", inicio, fim, params)
     params = params_produto + params
+    if numero_os_exato:
+        where += " AND ltrim(CAST(id_os AS TEXT), '0') = ?"
+        params.append(numero_os_exato)
     sql = f"""
         {with_produto}
         SELECT id_os,
@@ -11387,6 +11423,19 @@ def ir_documento_cruz(tipo: str, codigo: str) -> None:
     st.rerun()
 
 
+def _e_numero_exato(where: str, params: list, coluna: str, numero: str) -> tuple[str, list]:
+    if not numero:
+        return where, params
+    clausula = f"ltrim(COALESCE(CAST({coluna} AS TEXT), ''), '0') = ?"
+    if where:
+        miolo = where.removeprefix(" WHERE ")
+        where = f" WHERE ({miolo}) AND {clausula}"
+    else:
+        where = f" WHERE {clausula}"
+    params.append(numero)
+    return where, params
+
+
 def _where_doc(termo: str, codigo_sql: str, campos: list[str]) -> tuple[str, list]:
     if not termo:
         return "", []
@@ -13464,11 +13513,25 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
         placeholder="Número, cliente, placa, O.S. ou texto da observação",
         key="busca_cruzamento",
     ).strip()
+    numero_exato = ""
+    if ativa == "os":
+        numero_exato = card_numero_exato(
+            "Número exato da O.S. NeXT",
+            "cruz_num_os",
+            "Acha só essa ordem. O campo de pesquisa continua valendo ao mesmo tempo.",
+        )
+    elif ativa == "pedido":
+        numero_exato = card_numero_exato(
+            "Número exato do pedido",
+            "cruz_num_pedido",
+            "Acha só esse pedido. O campo de pesquisa continua valendo ao mesmo tempo.",
+        )
     limite = 80
     try:
         if ativa == "pedido":
             garantir_pedido_detalhe()
             where, params = _where_pedido(termo)
+            where, params = _e_numero_exato(where, params, "v.codvenda", numero_exato)
             sql_pedidos = f"""
                 SELECT v.codvenda AS codigo, MIN(v.data) AS data, MAX(v.cliente) AS pessoa,
                        MAX(v.status) AS situacao, COUNT(*) AS itens,
@@ -13481,16 +13544,23 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
                 GROUP BY v.codvenda
             """
             params_lista = list(params)
-            if termo:
-                condicao_det, params_det = _condicoes_obs_detalhe(termo)
-                where_det = " AND (" + condicao_det
-                if termo.isdigit():
-                    where_det += " OR ltrim(d.codvenda, '0') = ?"
-                    params_det.append(str(int(termo)))
+            if termo or numero_exato:
+                params_det: list = []
+                if termo:
+                    condicao_det, params_det = _condicoes_obs_detalhe(termo)
+                    where_det = " AND (" + condicao_det
+                    if termo.isdigit():
+                        where_det += " OR ltrim(d.codvenda, '0') = ?"
+                        params_det.append(str(int(termo)))
+                    else:
+                        where_det += " OR d.codvenda = ?"
+                        params_det.append(termo)
+                    where_det += ")"
                 else:
-                    where_det += " OR d.codvenda = ?"
-                    params_det.append(termo)
-                where_det += ")"
+                    where_det = ""
+                if numero_exato:
+                    where_det += " AND ltrim(COALESCE(d.codvenda, ''), '0') = ?"
+                    params_det.append(numero_exato)
                 sql_pedidos = f"""
                     SELECT codigo, data, pessoa, situacao, itens, valor, observacao FROM (
                         {sql_pedidos}
@@ -13593,6 +13663,7 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
                 )
                 where += " OR " + sql_obs
                 params.extend(params_obs)
+            where, params = _e_numero_exato(where, params, "o.codigo", numero_exato)
             lista = query(
                 f"""
                 SELECT o.codigo AS codigo, o.emissao AS data, o.cliente AS pessoa, o.status AS situacao,
@@ -13609,8 +13680,8 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
     except Exception:
         st.info("Os documentos do cruzamento ainda não estão disponíveis. Atualize a aba daqui a pouco.")
         return
-    if lista.empty and ativa == "pedido" and termo.isdigit():
-        st.info(f"Não há pedido {int(termo)} na carga de vendas do NeXT.")
+    if lista.empty and ativa == "pedido" and (numero_exato or termo.isdigit()):
+        st.info(f"Não há pedido {numero_exato or str(int(termo))} na carga de vendas do NeXT.")
         return
     st.caption(
         "Os mais recentes aparecem primeiro. "
@@ -15615,11 +15686,19 @@ def tela_os_abertas() -> None:
     st.subheader("Ordens em aberto")
     st.caption("Ordens cujo status ainda não é baixado. A última emissão exportada é de 06/09/2023.")
     termo = st.text_input("Pesquisar ordem", placeholder="Número, cliente ou veículo", key="busca_os_aberta")
+    numero_os_exato = card_numero_exato(
+        "Número exato da O.S. NeXT",
+        "os_aberta_num",
+        "Acha só essa ordem em aberto. O campo de pesquisa continua valendo ao mesmo tempo.",
+    )
     params: list = []
     filtro = ""
+    if numero_os_exato:
+        filtro += " AND ltrim(COALESCE(codigo, ''), '0') = ?"
+        params.append(numero_os_exato)
     if termo.strip():
         campos = ["codigo", "cliente", "veiculo", "funcionario"]
-        filtro = " AND (" + " OR ".join(comparar_busca(campo) for campo in campos) + ")"
+        filtro += " AND (" + " OR ".join(comparar_busca(campo) for campo in campos) + ")"
         params.extend([like(termo)] * len(campos))
     frame = query(
         f"""
