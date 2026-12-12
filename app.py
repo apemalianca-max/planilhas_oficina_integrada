@@ -6896,6 +6896,22 @@ def garantir_os_detalhe() -> None:
             )
         )
         conn.execute(text("CREATE INDEX IF NOT EXISTS next_os_item_os ON next_os_item (codos)"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS next_os_servico (
+                    id bigserial PRIMARY KEY,
+                    codos text NOT NULL,
+                    codservico text NOT NULL,
+                    quantidade double precision,
+                    preco double precision,
+                    tipo_desconto text,
+                    desconto double precision
+                )
+                """
+            )
+        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS next_os_servico_os ON next_os_servico (codos)"))
         for coluna, tipo in (
             ("codcli", "text"),
             ("hora_emissao", "text"),
@@ -12338,6 +12354,35 @@ def _executar_impressao_cruz() -> None:
         disparar_impressao(html_documento_next(str(tipo), str(codigo)))
 
 
+def _html_tabela_servicos(grade: pd.DataFrame) -> str:
+    if grade is None or grade.empty:
+        return ""
+    linhas = [
+        "<table class='itens'><thead><tr>",
+        "<th>Código</th><th>Serviço</th><th>UN</th><th>Qtde.</th>",
+        "<th>Preço unitário</th><th>Desc.</th><th>Valor</th></tr></thead><tbody>",
+    ]
+    for _, row in grade.iterrows():
+        linhas.append(
+            "<tr>"
+            f"<td>{html.escape(texto_limpo(row.get('Código')))}</td>"
+            f"<td>{html.escape(texto_limpo(row.get('Descrição do serviço')))}</td>"
+            f"<td>{html.escape(texto_limpo(row.get('UN')))}</td>"
+            f"<td class='num'>{html.escape(qtd_txt(row.get('Qtde.')))}</td>"
+            f"<td class='num'>{html.escape(brl(row.get('Preço unitário')))}</td>"
+            f"<td class='num'>{html.escape(texto_limpo(row.get('Desc.')))}</td>"
+            f"<td class='num'>{html.escape(brl(row.get('Valor')))}</td>"
+            "</tr>"
+        )
+    total = float(grade["Valor"].sum()) if "Valor" in grade.columns else 0.0
+    linhas.append(
+        "<tr><td colspan='6' class='total'>Total dos serviços</td>"
+        f"<td class='num total'>{html.escape(brl(total))}</td></tr>"
+    )
+    linhas.append("</tbody></table>")
+    return "".join(linhas)
+
+
 def _html_tabela_itens(grade: pd.DataFrame) -> str:
     if grade is None or grade.empty:
         return "<p class='texto'>Sem peças neste documento.</p>"
@@ -12377,6 +12422,7 @@ def html_documento_next(tipo: str, codigo: str) -> str:
     campos: list[tuple[str, str]] = []
     obs = ""
     grade = pd.DataFrame()
+    servicos_html = ""
     total_txt = "—"
     if tipo == "pedido":
         garantir_pedido_detalhe()
@@ -12473,10 +12519,11 @@ def html_documento_next(tipo: str, codigo: str) -> str:
             ("Tipo", texto_limpo(linha["tipo"]) if linha is not None else ""),
             ("Status", texto_limpo(linha["status"]) if linha is not None else ""),
             ("Problema", texto_limpo(linha["problema"]) if linha is not None else ""),
-            ("Serviços", texto_limpo(linha["diagnostico"]) if linha is not None else ""),
+            ("Diagnóstico", texto_limpo(linha["diagnostico"]) if linha is not None else ""),
         ]
         obs = texto_limpo(linha["observacoes"]) if linha is not None else ""
         grade = _grade_produtos_os(codigo)
+        servicos_html = _html_tabela_servicos(_grade_servicos_os(codigo))
         if linha is not None and linha["total"] is not None and not pd.isna(linha["total"]):
             total_txt = brl(linha["total"])
         elif not grade.empty:
@@ -12502,6 +12549,7 @@ def html_documento_next(tipo: str, codigo: str) -> str:
 {_linha_doc("Total", total_txt)}
 </table>
 {_html_tabela_itens(grade)}
+{servicos_html}
 <p class="texto">{html.escape(ENDERECO_EMPRESA)}, {html.escape(date.today().strftime("%d/%m/%Y"))}.</p>
 <div class="assinatura">{html.escape(TITULO)}<br>CNPJ {html.escape(documento_empresa(CNPJ_NUMERO))}</div>
 </body>
@@ -12791,6 +12839,39 @@ def _descricao_peca_os(cadastro: str, fabricante: str, pedidos: list[tuple[str, 
     return texto_limpo(cadastro)
 
 
+def _grade_servicos_os(codigo: str) -> pd.DataFrame:
+    garantir_os_detalhe()
+    itens = query(
+        """
+        SELECT i.codservico, i.quantidade, i.preco, i.tipo_desconto, i.desconto,
+               s.descricao, s.unidade
+        FROM next_os_servico i
+        LEFT JOIN next_servico s ON s.codigo = i.codservico
+        WHERE i.codos = ?
+        ORDER BY i.id
+        """,
+        (codigo,),
+    )
+    linhas = []
+    for item in itens.itertuples(index=False):
+        qtd = 0.0 if item.quantidade is None or pd.isna(item.quantidade) else float(item.quantidade)
+        preco = 0.0 if item.preco is None or pd.isna(item.preco) else float(item.preco)
+        tipo, desconto = _texto_desconto_os(item.tipo_desconto, item.desconto)
+        linhas.append(
+            {
+                "Código": texto_limpo(item.codservico),
+                "Descrição do serviço": texto_limpo(item.descricao),
+                "UN": texto_limpo(item.unidade),
+                "Qtde.": qtd,
+                "Preço unitário": preco,
+                "Tp. desc.": tipo,
+                "Desc.": desconto,
+                "Valor": round(qtd * preco, 2),
+            }
+        )
+    return pd.DataFrame(linhas)
+
+
 def _grade_produtos_os(codigo: str) -> pd.DataFrame:
     pecas = query(
         """
@@ -13034,27 +13115,47 @@ def ficha_os(codigo: str) -> None:
             )
     with servicos:
         st.metric("Total de serviços", brl(linha["total_servicos"]))
-        diagnostico = texto_limpo(linha["diagnostico"])
-        if diagnostico:
-            st.text_area(
-                "Serviço cobrado",
-                value=diagnostico,
-                height=160,
-                disabled=True,
-                key=f"os_{chave}_diag",
-            )
-            st.caption(
-                "O texto é o da coluna Diagnóstico da tabela de ordens do NeXT. "
-                "O valor cobrado é o total de serviços da ordem."
-            )
-        else:
+        grade_servicos = _grade_servicos_os(codigo)
+        if grade_servicos.empty:
             valor_servico = linha["total_servicos"]
             tem_valor = valor_servico is not None and not pd.isna(valor_servico) and float(valor_servico) != 0
             st.info(
-                "Esta ordem tem o total de serviços, sem a descrição do serviço na tabela de ordens."
+                "Esta ordem tem o total de serviços, sem linhas na tabela de serviços cobrados."
                 if tem_valor
-                else "Esta ordem não tem serviço cobrado na tabela de ordens.",
+                else "Esta ordem não tem serviço cobrado.",
                 title="Serviços",
+            )
+        else:
+            mostrar_planilha(
+                grade_servicos,
+                width="stretch",
+                hide_index=True,
+                height=min(420, max(180, 48 + len(grade_servicos) * 36)),
+                column_config={
+                    "Código": st.column_config.TextColumn("Código", width="small"),
+                    "Descrição do serviço": st.column_config.TextColumn("Descrição do serviço", width=280),
+                    "UN": st.column_config.TextColumn("UN", width="small"),
+                    "Qtde.": st.column_config.NumberColumn("Qtde.", format="%.3f", width="small"),
+                    "Preço unitário": st.column_config.NumberColumn("Preço unitário", format="R$ %.2f"),
+                    "Tp. desc.": st.column_config.TextColumn("Tp. desc.", width="small"),
+                    "Desc.": st.column_config.TextColumn("Desc.", width="small"),
+                    "Valor": st.column_config.NumberColumn("Valor", format="R$ %.2f"),
+                },
+                alt=f"Serviços da ordem {codigo}",
+            )
+            st.caption(
+                "O código do serviço cobrado cruza com o cadastro de serviços. "
+                "O total de serviços da ordem é a soma de quantidade vezes preço unitário. "
+                "O desconto fica na linha: tipo 1 é valor e tipo 2 é percentual."
+            )
+        diagnostico = texto_limpo(linha["diagnostico"])
+        if diagnostico:
+            st.text_area(
+                "Diagnóstico",
+                value=diagnostico,
+                height=120,
+                disabled=True,
+                key=f"os_{chave}_diag",
             )
     with st.container(border=True):
         st.markdown("**Totais**")
