@@ -469,6 +469,60 @@ ALTURA_LINHA_PLANILHA = 72
 ALTURA_LINHA_ROTULO = 112
 LIMITE_BAIXAS_RECENTES = 300
 LIMITE_GRADE_IMAGEM = 80
+_LARGURA_HISTORICO = 280
+_LARGURA_OBSERVACAO = 340
+
+
+def _linhas_do_texto(texto: str, largura: int) -> int:
+    bruto = str(texto or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not bruto or bruto == "—":
+        return 1
+    caracteres = max(12, (largura - 16) // 9)
+    total = 0
+    for bloco in bruto.split("\n"):
+        palavras = bloco.split()
+        if not palavras:
+            total += 1
+            continue
+        atual = ""
+        for palavra in palavras:
+            while len(palavra) > caracteres:
+                if atual:
+                    total += 1
+                    atual = ""
+                total += 1
+                palavra = palavra[caracteres:]
+            if not palavra:
+                continue
+            proposta = palavra if not atual else f"{atual} {palavra}"
+            if len(proposta) <= caracteres:
+                atual = proposta
+            else:
+                total += 1
+                atual = palavra
+        if atual:
+            total += 1
+    return max(1, total)
+
+
+def _altura_linhas_grade(linhas: int) -> int:
+    linhas = max(1, linhas)
+    return 14 + 20 * (linhas - 1) + 28
+
+
+def altura_textos_pagar(historicos, observacoes, minimo: int) -> int:
+    """Altura da linha para caber o histórico e a observação inteiros.
+
+    A grade só quebra o texto quando a linha passa de 4rem.
+    """
+    maior = 1
+    for texto in historicos:
+        maior = max(maior, _linhas_do_texto(texto, _LARGURA_HISTORICO))
+    for texto in observacoes:
+        maior = max(maior, _linhas_do_texto(texto, _LARGURA_OBSERVACAO))
+    if maior <= 1:
+        return minimo
+    return max(minimo, 80, _altura_linhas_grade(maior))
 
 
 def mostrar_planilha(dados, **kwargs):
@@ -10901,11 +10955,28 @@ def painel_contas_next() -> None:
         }
         if tipo != "receber":
             config_grade.pop("O.S.", None)
+        altura_grade = 36 if leve else ALTURA_LINHA_ROTULO
+        if tipo == "pagar":
+            config_grade["Histórico Lançamento"] = st.column_config.TextColumn(
+                "Histórico Lançamento",
+                width=_LARGURA_HISTORICO,
+                help="Histórico completo do lançamento.",
+            )
+            config_grade["Observação"] = st.column_config.TextColumn(
+                "Observação",
+                width=_LARGURA_OBSERVACAO,
+                help="Texto de dscobservacoes, como está no lançamento.",
+            )
+            altura_grade = altura_textos_pagar(
+                grade["Histórico Lançamento"],
+                grade["Observação"],
+                altura_grade,
+            )
         opcoes_grade = {
             "width": "stretch",
             "hide_index": True,
-            "height": 420,
-            "row_height": 36 if leve else ALTURA_LINHA_ROTULO,
+            "height": 420 if altura_grade <= 160 else min(720, altura_grade + 48),
+            "row_height": altura_grade,
             "key": chave_grade,
             "column_config": config_grade,
             "alt": "Lançamentos a pagar e receber",
