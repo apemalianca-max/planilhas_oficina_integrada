@@ -12,7 +12,7 @@ try:
     import uuid
     from datetime import date, datetime, timedelta
     from pathlib import Path
-    from urllib.parse import urlsplit
+    from urllib.parse import quote, urlsplit
     import pandas as pd
     from sqlalchemy import create_engine, text
     from sqlalchemy.exc import IntegrityError
@@ -437,21 +437,11 @@ def format_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 
 ALTURA_LINHA_PLANILHA = 72
+ALTURA_LINHA_ROTULO = 84
 
 
 def mostrar_planilha(dados, **kwargs):
     kwargs.setdefault("row_height", ALTURA_LINHA_PLANILHA)
-    st.html(
-        """
-        <style>
-        [data-testid="stDataFrame"] button {
-          white-space: pre-line;
-          line-height: 1.15;
-          height: auto;
-        }
-        </style>
-        """
-    )
     return st.dataframe(dados, **kwargs)
 
 
@@ -7405,11 +7395,102 @@ def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") 
             partes.append(f"{nome}\n{brl(mapa[numero])}")
         else:
             partes.append(nome)
-    return "\n".join(partes)
+    return _svg_rotulo("\n".join(partes))
+
+
+def _svg_rotulo(texto: str) -> str:
+    linhas = [parte.strip() for parte in str(texto or "").split("\n") if parte.strip()]
+    if not linhas:
+        return ""
+    largura = 148
+    altura = 34 if len(linhas) == 1 else 18 + len(linhas) * 22
+    partes = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura}" height="{altura}" viewBox="0 0 {largura} {altura}">',
+        f'<rect x="0.5" y="0.5" width="{largura - 1}" height="{altura - 1}" rx="8" fill="#ffffff" stroke="#9dc7b4"/>',
+    ]
+    passo = 20
+    inicio = (altura - passo * (len(linhas) - 1)) / 2 + 5
+    for indice, linha in enumerate(linhas):
+        seguro = html.escape(linha, quote=False)
+        cor = "#145c45" if indice == 0 else "#1a2e28"
+        y = inicio + indice * passo
+        partes.append(
+            f'<text x="{largura / 2}" y="{y}" text-anchor="middle" '
+            f'font-family="Poppins, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="{cor}">'
+            f"{seguro}</text>"
+        )
+    partes.append("</svg>")
+    return "data:image/svg+xml;utf8," + quote("".join(partes), safe="")
 
 
 def com_aberto(numeros: list[str], mapa: dict[str, float], prefixo: str = "") -> list[str]:
     return [rotulo_numero_aberto(numero, mapa, prefixo) for numero in numeros]
+
+
+def coluna_rotulo(titulo: str, largura, ajuda: str):
+    return st.column_config.ImageColumn(titulo, width=largura, help=ajuda)
+
+
+def destacar_rotulo_documento(tabela):
+    nomes = [nome for nome in ("Pedido", "O.S. NeXT", "O.S. Oficina") if nome in tabela.columns]
+    if not nomes:
+        return tabela
+    estilo = tabela if not isinstance(tabela, pd.DataFrame) else tabela.style
+
+    def tinta(valor):
+        return "color: #0c6b4d; font-weight: 600" if str(valor or "").strip() else ""
+
+    pintar = getattr(estilo, "map", None) or estilo.applymap
+    return pintar(tinta, subset=nomes)
+
+
+def _celula_da_grade(chave: str) -> tuple[int, str] | None:
+    estado = st.session_state.get(chave)
+    if estado is None:
+        return None
+    try:
+        celulas = list(estado["selection"]["cells"])
+    except (KeyError, TypeError, AttributeError):
+        return None
+    if not celulas:
+        st.session_state.pop("nx_celula_vista", None)
+        return None
+    try:
+        linha = int(celulas[0][0])
+        coluna = str(celulas[0][1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    st.session_state[chave] = {"selection": {"rows": [], "columns": [], "cells": []}}
+    if coluna not in {"Pedido", "O.S. NeXT", "O.S. Oficina"}:
+        return None
+    marca = (chave, linha, coluna)
+    if st.session_state.get("nx_celula_vista") == marca:
+        return None
+    st.session_state.nx_celula_vista = marca
+    return linha, coluna
+
+
+def _abrir_rotulo_clicado(
+    linha: int,
+    coluna: str,
+    pedidos: list[str],
+    os_next: list[str],
+    os_oficina: list[str],
+) -> None:
+    if coluna == "Pedido":
+        numeros = pedidos
+        abrir = abrir_pedido_painel
+    elif coluna == "O.S. NeXT":
+        numeros = os_next
+        abrir = abrir_os_next_painel
+    else:
+        numeros = os_oficina
+        abrir = abrir_os_oficina
+    if not 0 <= linha < len(numeros):
+        return
+    numero = str(numeros[linha] or "").strip()
+    if numero:
+        abrir(numero)
 
 
 def rotulo_os(numeros: list[str]) -> list[str]:
@@ -8476,37 +8557,37 @@ def dialogo_notas_cliente() -> None:
             "Baixar": ["Baixar"] * len(linhas),
         }
     )
+    chave_grade = "nx_grade_notas"
+    clique_rotulo = _celula_da_grade(chave_grade)
     mostrar_planilha(
-        visivel,
+        destacar_rotulo_documento(visivel),
         width="stretch",
         hide_index=True,
         height=min(420, max(160, 48 + len(visivel) * 35)),
+        row_height=ALTURA_LINHA_ROTULO,
+        key=chave_grade,
+        on_select="rerun",
+        selection_mode="single-cell",
         column_config={
             "Código": st.column_config.TextColumn("Código", width="small"),
             "Descrição": st.column_config.TextColumn("Descrição", width=160),
             "Vencimento": st.column_config.TextColumn("Vencimento", width="small"),
             "Situação": st.column_config.TextColumn("Situação", width="small"),
             "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width="small"),
-            "Pedido": st.column_config.ButtonColumn(
+            "Pedido": coluna_rotulo(
                 "Pedido",
-                width=150,
-                help="Abre o pedido. O valor ao lado é o que ainda está em aberto nesse pedido.",
-                on_click=click_pedido_notas,
-                key="nx_click_pedido_notas",
+                150,
+                "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
             ),
-            "O.S. NeXT": st.column_config.ButtonColumn(
+            "O.S. NeXT": coluna_rotulo(
                 "O.S. NeXT",
-                width="small",
-                help="Abre a ordem de serviço do NeXT ligada ao pedido",
-                on_click=_clique_os("nx_os_next_notas", "nx_click_os_next_notas", False),
-                key="nx_click_os_next_notas",
+                100,
+                "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
             ),
-            "O.S. Oficina": st.column_config.ButtonColumn(
+            "O.S. Oficina": coluna_rotulo(
                 "O.S. Oficina",
-                width=160,
-                help="Abre a O.S. da Oficina Integrada. O valor ao lado é o que ainda está em aberto nessa ordem.",
-                on_click=_clique_os("nx_os_oficina_notas", "nx_click_os_oficina_notas", True),
-                key="nx_click_os_oficina_notas",
+                160,
+                "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
             ),
             "O. TOP": coluna_os_top(),
             "Baixar": st.column_config.ButtonColumn(
@@ -8519,6 +8600,8 @@ def dialogo_notas_cliente() -> None:
         },
         alt=f"Notas em aberto de {nome}",
     )
+    if clique_rotulo:
+        _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
 
 
 def mostrar_totais_cliente(contas: pd.DataFrame) -> None:
@@ -8664,12 +8747,10 @@ def listar_next_abertas(
         "Descrição": st.column_config.TextColumn("Descrição", width=160),
         "Vencimento": st.column_config.TextColumn("Vencimento", width="small"),
         "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width="small"),
-        "Pedido": st.column_config.ButtonColumn(
+        "Pedido": coluna_rotulo(
             "Pedido",
-            width=150,
-            help="Abre o pedido. O valor ao lado é o que ainda está em aberto nesse pedido.",
-            on_click=_clique_pedido(chave_pedido, chave_pedido_click),
-            key=chave_pedido_click,
+            150,
+            "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
         ),
         "Baixar": st.column_config.ButtonColumn(
             "Baixar",
@@ -8688,31 +8769,35 @@ def listar_next_abertas(
             key=f"{chave_ids}_excluir",
         )
     if mostrar_vinculo:
-        config["O.S. NeXT"] = st.column_config.ButtonColumn(
+        config["O.S. NeXT"] = coluna_rotulo(
             "O.S. NeXT",
-            width="small",
-            help="Abre a ordem de serviço do NeXT ligada ao pedido",
-            on_click=_clique_os(f"{chave_ids}_os_next", f"{chave_ids}_os_next_click", False),
-            key=f"{chave_ids}_os_next_click",
+            100,
+            "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
         )
-        config["O.S. Oficina"] = st.column_config.ButtonColumn(
+        config["O.S. Oficina"] = coluna_rotulo(
             "O.S. Oficina",
-            width=160,
-            help="Abre a O.S. da Oficina Integrada. O valor ao lado é o que ainda está em aberto nessa ordem.",
-            on_click=_clique_os(f"{chave_ids}_os_oficina", f"{chave_ids}_os_oficina_click", True),
-            key=f"{chave_ids}_os_oficina_click",
+            160,
+            "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
         )
         config["O. TOP"] = coluna_os_top()
     if mostrar_dias:
         config["Dias vencidos"] = st.column_config.NumberColumn("Dias vencidos", format="%d", width="small")
+    chave_grade = f"{chave_ids}_grade"
+    clique_rotulo = _celula_da_grade(chave_grade)
     mostrar_planilha(
-        tabela,
+        destacar_rotulo_documento(tabela),
         width="stretch",
         hide_index=True,
         height=min(480, max(160, 48 + len(contas) * 35)),
+        row_height=ALTURA_LINHA_ROTULO,
+        key=chave_grade,
+        on_select="rerun",
+        selection_mode="single-cell",
         column_config=config,
         alt=alt,
     )
+    if clique_rotulo:
+        _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
 
 
 def listar_pagar_a_vencer_por_mes(contas: pd.DataFrame, total_lista) -> None:
@@ -8751,6 +8836,8 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
     pedidos = [numero_pedido_texto(valor) for valor in contas["descricao"].tolist()]
     st.session_state.nx_pedidos_recentes = pedidos
     pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
+    os_next: list[str] = []
+    os_oficina: list[str] = []
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -8785,12 +8872,10 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
         "Descrição": st.column_config.TextColumn("Descrição", width=160),
         "Pagamento": st.column_config.TextColumn("Pagamento", width="small"),
         "Valor pago": st.column_config.NumberColumn("Valor pago", format="R$ %.2f", width="small"),
-        "Pedido": st.column_config.ButtonColumn(
+        "Pedido": coluna_rotulo(
             "Pedido",
-            width=150,
-            help="Abre o pedido. O valor ao lado é o que ainda está em aberto nesse pedido.",
-            on_click=click_pedido_recentes,
-            key="nx_click_pedido_recentes",
+            150,
+            "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
         ),
         "Ver documento": st.column_config.ButtonColumn(
             "Ver documento",
@@ -8815,29 +8900,33 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
             key="nx_click_excluir_recentes",
         )
     if mostrar_vinculo:
-        config["O.S. NeXT"] = st.column_config.ButtonColumn(
+        config["O.S. NeXT"] = coluna_rotulo(
             "O.S. NeXT",
-            width="small",
-            help="Abre a ordem de serviço do NeXT ligada ao pedido",
-            on_click=_clique_os("nx_os_next_recentes", "nx_click_os_next_recentes", False),
-            key="nx_click_os_next_recentes",
+            100,
+            "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
         )
-        config["O.S. Oficina"] = st.column_config.ButtonColumn(
+        config["O.S. Oficina"] = coluna_rotulo(
             "O.S. Oficina",
-            width=160,
-            help="Abre a O.S. da Oficina Integrada. O valor ao lado é o que ainda está em aberto nessa ordem.",
-            on_click=_clique_os("nx_os_oficina_recentes", "nx_click_os_oficina_recentes", True),
-            key="nx_click_os_oficina_recentes",
+            160,
+            "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
         )
         config["O. TOP"] = coluna_os_top()
+    chave_grade = "nx_grade_recentes"
+    clique_rotulo = _celula_da_grade(chave_grade)
     mostrar_planilha(
-        visivel,
+        destacar_rotulo_documento(visivel),
         width="stretch",
         hide_index=True,
         height=min(480, max(160, 48 + len(contas) * 35)),
+        row_height=ALTURA_LINHA_ROTULO,
+        key=chave_grade,
+        on_select="rerun",
+        selection_mode="single-cell",
         column_config=config,
         alt="Documentos baixados do Next",
     )
+    if clique_rotulo:
+        _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
 
 
 def abrir_baixa_next(conta_id: int, reabrir: bool = False, ver: bool = False) -> None:
@@ -10244,6 +10333,7 @@ def painel_contas_next() -> None:
             grade["O.S. Oficina"] = com_aberto(os_oficina, mapa_oficina, "O.S.")
             grade["O. TOP"] = os_top
         else:
+            os_next = []
             os_oficina = [""] * len(quitado_flag)
             mapa_oficina = {}
         grade["Valor total da dívida"] = [
@@ -10264,7 +10354,7 @@ def painel_contas_next() -> None:
         visivel = pd.DataFrame(grade)
         st.caption(
             "Valor da dívida é o valor do lançamento. Valor da Baixa é o valor pago neste painel. "
-            "Pedido abre o pedido de venda e, ao lado do número, mostra o valor ainda em aberto desse pedido. "
+            "Pedido abre o pedido de venda e mostra o número em cima do valor ainda em aberto. "
             "O mesmo vale para a O.S. da Oficina Integrada. "
             "Valor total da dívida soma o que este documento ainda deve com o que a O.S. vinculada ainda deve. "
             "Baixar abre juros, multa e o pagamento. "
@@ -10296,11 +10386,17 @@ def painel_contas_next() -> None:
                 {"Pedido", "O.S. NeXT", "O.S. Oficina", "O. TOP", "Valor total da dívida", "Documento", "Excluir"},
                 VERMELHO,
             )
+        chave_grade = f"nx_grade_lancamento_{tipo}"
+        clique_rotulo = _celula_da_grade(chave_grade)
         mostrar_planilha(
-            tabela,
+            destacar_rotulo_documento(tabela),
             width="stretch",
             hide_index=True,
             height=420,
+            row_height=ALTURA_LINHA_ROTULO,
+            key=chave_grade,
+            on_select="rerun",
+            selection_mode="single-cell",
             column_config={
                 "Código": st.column_config.TextColumn("Código", width=64),
                 "Duplicata": st.column_config.TextColumn("Duplicata", width=72),
@@ -10311,26 +10407,20 @@ def painel_contas_next() -> None:
                 "Data pagto.": st.column_config.TextColumn("Data pagto.", width=78),
                 "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width=86),
                 "Valor da Baixa": st.column_config.NumberColumn("Valor da Baixa", format="R$ %.2f", width=82),
-                "Pedido": st.column_config.ButtonColumn(
+                "Pedido": coluna_rotulo(
                     "Pedido",
-                    width=150,
-                    help="Abre o pedido. O valor ao lado é o que ainda está em aberto nesse pedido.",
-                    on_click=click_pedido_lancamento,
-                    key="nx_click_pedido_grade",
+                    150,
+                    "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
                 ),
-                "O.S. NeXT": st.column_config.ButtonColumn(
+                "O.S. NeXT": coluna_rotulo(
                     "O.S. NeXT",
-                    width=68,
-                    help="Abre a ordem de serviço do NeXT ligada ao pedido",
-                    on_click=_clique_os("nx_os_next_lancamento", "nx_click_os_next_lancamento", False),
-                    key="nx_click_os_next_lancamento",
+                    100,
+                    "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
                 ),
-                "O.S. Oficina": st.column_config.ButtonColumn(
+                "O.S. Oficina": coluna_rotulo(
                     "O.S. Oficina",
-                    width=160,
-                    help="Abre a O.S. da Oficina Integrada. O valor ao lado é o que ainda está em aberto nessa ordem.",
-                    on_click=_clique_os("nx_os_oficina_lancamento", "nx_click_os_oficina_lancamento", True),
-                    key="nx_click_os_oficina_lancamento",
+                    160,
+                    "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
                 ),
                 "O. TOP": coluna_os_top(52),
                 "Valor total da dívida": st.column_config.NumberColumn(
@@ -10357,6 +10447,8 @@ def painel_contas_next() -> None:
             },
             alt="Lançamentos a pagar e receber",
         )
+        if clique_rotulo:
+            _abrir_rotulo_clicado(clique_rotulo[0], clique_rotulo[1], pedidos, os_next, os_oficina)
         i1, i2, i3 = st.columns([1, 1, 2])
         i1.download_button(
             "Excel",
