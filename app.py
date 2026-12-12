@@ -7400,6 +7400,16 @@ def com_aberto(numeros: list[str], mapa: dict[str, float]) -> list[str]:
     return [rotulo_numero_aberto(numero, mapa) for numero in numeros]
 
 
+def _soma_em_aberto(texto: str, mapa: dict[str, float]) -> float:
+    total = 0.0
+    for parte in str(texto or "").split(","):
+        numero = _chave_numero(parte)
+        if not numero:
+            continue
+        total = round(total + float(mapa.get(numero, 0.0)), 2)
+    return total
+
+
 def abrir_os_next_painel(numero: str) -> None:
     codigo = codigo_registrado("next_os", "codigo", numero)
     if not codigo:
@@ -10213,9 +10223,23 @@ def painel_contas_next() -> None:
             st.session_state.nx_os_next_lancamento = os_next
             st.session_state.nx_os_oficina_lancamento = os_oficina
             st.session_state.nx_os_top_lancamento = os_top
+            mapa_oficina = mapa_aberto_os_oficina(os_oficina)
             grade["O.S. NeXT"] = os_next
-            grade["O.S. Oficina"] = com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina))
+            grade["O.S. Oficina"] = com_aberto(os_oficina, mapa_oficina)
             grade["O. TOP"] = os_top
+        else:
+            os_oficina = [""] * len(quitado_flag)
+            mapa_oficina = {}
+        grade["Valor total da dívida"] = [
+            round(
+                (0.0 if flag else round(max(0.0, float(valor) - float(recebido)), 2))
+                + _soma_em_aberto(oficina, mapa_oficina),
+                2,
+            )
+            for flag, valor, recebido, oficina in zip(
+                quitado_flag, divida.tolist(), pago.tolist(), os_oficina, strict=True
+            )
+        ]
         grade["Documento"] = ["Ver documento" if flag else "Baixar" for flag in quitado_flag]
         if tipo == "pagar" and usuario_admin():
             rotulos_excluir = [None if flag else "Excluir" for flag in quitado_flag]
@@ -10226,6 +10250,7 @@ def painel_contas_next() -> None:
             "Valor da dívida é o valor do lançamento. Valor da Baixa é o valor pago neste painel. "
             "Pedido abre o pedido de venda e, ao lado do número, mostra o valor ainda em aberto desse pedido. "
             "O mesmo vale para a O.S. da Oficina Integrada. "
+            "Valor total da dívida soma o que este documento ainda deve com o que a O.S. vinculada ainda deve. "
             "Baixar abre juros, multa e o pagamento. "
                 "Ver documento abre a ficha do que já foi baixado."
                 + (
@@ -10252,7 +10277,7 @@ def painel_contas_next() -> None:
             tabela = pintar_dias_vencidos(
                 tabela,
                 "Dias vencidos",
-                {"Pedido", "O.S. NeXT", "O.S. Oficina", "O. TOP", "Documento", "Excluir"},
+                {"Pedido", "O.S. NeXT", "O.S. Oficina", "O. TOP", "Valor total da dívida", "Documento", "Excluir"},
                 VERMELHO,
             )
         mostrar_planilha(
@@ -10292,6 +10317,12 @@ def painel_contas_next() -> None:
                     key="nx_click_os_oficina_lancamento",
                 ),
                 "O. TOP": coluna_os_top(52),
+                "Valor total da dívida": st.column_config.NumberColumn(
+                    "Valor total da dívida",
+                    format="R$ %.2f",
+                    width=110,
+                    help="O que este documento ainda deve, somado ao que a O.S. vinculada ainda deve.",
+                ),
                 "Documento": st.column_config.ButtonColumn(
                     "Documento",
                     type="primary",
