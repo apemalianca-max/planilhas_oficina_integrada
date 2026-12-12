@@ -438,7 +438,7 @@ def format_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 
 ALTURA_LINHA_PLANILHA = 72
-ALTURA_LINHA_ROTULO = 84
+ALTURA_LINHA_ROTULO = 112
 LIMITE_BAIXAS_RECENTES = 300
 LIMITE_GRADE_IMAGEM = 80
 
@@ -7426,11 +7426,10 @@ def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") 
 
 
 @lru_cache(maxsize=4096)
-def _svg_rotulo(texto: str) -> str:
+def _svg_rotulo(texto: str, largura: int = 148) -> str:
     linhas = [parte.strip() for parte in str(texto or "").split("\n") if parte.strip()]
     if not linhas:
         return ""
-    largura = 148
     altura = 34 if len(linhas) == 1 else 18 + len(linhas) * 22
     partes = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura}" height="{altura}" viewBox="0 0 {largura} {altura}">',
@@ -7440,7 +7439,7 @@ def _svg_rotulo(texto: str) -> str:
     inicio = (altura - passo * (len(linhas) - 1)) / 2 + 5
     for indice, linha in enumerate(linhas):
         seguro = html.escape(linha, quote=False)
-        cor = "#145c45" if indice == 0 else "#1a2e28"
+        cor = "#145c45" if indice == 0 or linha.startswith("Os ") else "#1a2e28"
         y = inicio + indice * passo
         partes.append(
             f'<text x="{largura / 2}" y="{y}" text-anchor="middle" '
@@ -7471,6 +7470,108 @@ def rotulo_uma_linha(texto: str, mapa: dict[str, float], prefixo: str = "") -> s
 
 def com_uma_linha(numeros: list[str], mapa: dict[str, float], prefixo: str = "") -> list[str]:
     return [rotulo_uma_linha(numero, mapa, prefixo) for numero in numeros]
+
+
+def _rotulos_os_tipo(texto: str, prefixo: str, mapa: dict[str, float] | None) -> list[str]:
+    itens = []
+    for numero in _numeros_vinculo(texto):
+        nome = f"{prefixo} {numero}"
+        if mapa and numero in mapa and float(mapa[numero]) > 0.004:
+            nome = f"{nome} · {brl(mapa[numero])}"
+        itens.append(nome)
+    return itens
+
+
+def celula_os(os_next: str, os_oficina: str, os_top: str, mapa_os: dict[str, float] | None) -> list[str] | None:
+    itens = []
+    itens.extend(_rotulos_os_tipo(os_top, "Os Top", None))
+    itens.extend(_rotulos_os_tipo(os_oficina, "Os Int.", mapa_os))
+    itens.extend(_rotulos_os_tipo(os_next, "Os Nex", None))
+    return itens or None
+
+
+def celulas_os(
+    os_next: list[str],
+    os_oficina: list[str],
+    os_top: list[str],
+    mapa_os: dict[str, float] | None,
+) -> list:
+    return [
+        celula_os(proximo, oficina, topo, mapa_os)
+        for proximo, oficina, topo in zip(os_next, os_oficina, os_top, strict=True)
+    ]
+
+
+def _linhas_card_os(texto: str, nome: str, mapa: dict[str, float] | None) -> list[str]:
+    linhas = []
+    for numero in _numeros_vinculo(texto):
+        linhas.append(nome)
+        linhas.append(numero)
+        if mapa and numero in mapa and float(mapa[numero]) > 0.004:
+            linhas.append(brl(mapa[numero]))
+    return linhas
+
+
+def card_os(os_next: str, os_oficina: str, os_top: str, mapa_os: dict[str, float] | None) -> str:
+    linhas = []
+    linhas.extend(_linhas_card_os(os_top, "Os Top", None))
+    linhas.extend(_linhas_card_os(os_oficina, "Os Int.", mapa_os))
+    linhas.extend(_linhas_card_os(os_next, "Os Nex", None))
+    if not linhas:
+        return ""
+    return _svg_rotulo("\n".join(linhas), 176)
+
+
+def cards_os(
+    os_next: list[str],
+    os_oficina: list[str],
+    os_top: list[str],
+    mapa_os: dict[str, float] | None,
+) -> list[str]:
+    return [
+        card_os(proximo, oficina, topo, mapa_os)
+        for proximo, oficina, topo in zip(os_next, os_oficina, os_top, strict=True)
+    ]
+
+
+def _abrir_os_pelo_rotulo(rotulo: str) -> None:
+    texto = str(rotulo or "").strip()
+    if texto.startswith("Os Nex"):
+        numero = texto[len("Os Nex") :].split("·", 1)[0].strip()
+        if numero:
+            abrir_os_next_painel(numero)
+    elif texto.startswith("Os Int."):
+        numero = texto[len("Os Int.") :].split("·", 1)[0].strip()
+        if numero:
+            abrir_os_oficina(numero)
+    elif texto.startswith("Os Top"):
+        numero = texto[len("Os Top") :].split("·", 1)[0].strip()
+        if numero:
+            abrir_os_top(numero)
+
+
+def _clique_os_coluna(chave_click: str):
+    def acao() -> None:
+        click = st.session_state.get(chave_click)
+        if click is None:
+            return
+        try:
+            rotulo = click.label
+        except AttributeError:
+            rotulo = click.get("label")
+        _abrir_os_pelo_rotulo(str(rotulo or ""))
+
+    return acao
+
+
+def coluna_os_botao(chave: str):
+    return st.column_config.ButtonColumn(
+        "O.S.",
+        width=220,
+        help="Os Top abre a Oficina Top. Os Int. abre a O.S. da Oficina Integrada. Os Nex abre a O.S. do NeXT.",
+        on_click=_clique_os_coluna(chave),
+        key=chave,
+    )
 
 
 def _total_divida_linha(
@@ -7511,7 +7612,7 @@ def coluna_numero(leve: bool, titulo: str, largura, ajuda: str, ao_clicar, chave
     )
 
 
-_COLUNAS_ROTULO = {"Pedido", "O.S. NeXT", "O.S. Oficina"}
+_COLUNAS_ROTULO = {"Pedido", "O.S."}
 _COLUNAS_GRADE = _COLUNAS_ROTULO | {"Documento", "Ver documento", "Baixar", "Reabrir baixa", "Excluir"}
 _CHAVES_GRADE = (
     "nx_grade_recentes",
@@ -7569,13 +7670,31 @@ def _celula_da_grade(chave: str) -> tuple[int, str] | None:
     return linha, coluna
 
 
+def _abrir_os_da_linha(linha: int, os_next: list[str], os_oficina: list[str], os_top: list[str]) -> None:
+    if linha < 0:
+        return
+    oficina = _numeros_vinculo(os_oficina[linha]) if linha < len(os_oficina) else []
+    nex = _numeros_vinculo(os_next[linha]) if linha < len(os_next) else []
+    topo = _numeros_vinculo(os_top[linha]) if linha < len(os_top) else []
+    if oficina:
+        abrir_os_oficina(oficina[0])
+    elif nex:
+        abrir_os_next_painel(nex[0])
+    elif topo:
+        abrir_os_top(topo[0])
+
+
 def _abrir_rotulo_clicado(
     linha: int,
     coluna: str,
     pedidos: list[str],
     os_next: list[str],
     os_oficina: list[str],
+    os_top: list[str] | None = None,
 ) -> None:
+    if coluna == "O.S.":
+        _abrir_os_da_linha(linha, os_next, os_oficina, os_top or [])
+        return
     if coluna == "Pedido":
         numeros = pedidos
         abrir = abrir_pedido_painel
@@ -7612,11 +7731,12 @@ def _despachar_clique_grade(
     pedidos: list[str],
     os_next: list[str],
     os_oficina: list[str],
+    os_top: list[str] | None = None,
     origem: str = "painel",
     fechar_notas: bool = False,
 ) -> None:
     if coluna in _COLUNAS_ROTULO:
-        _abrir_rotulo_clicado(linha, coluna, pedidos, os_next, os_oficina)
+        _abrir_rotulo_clicado(linha, coluna, pedidos, os_next, os_oficina, os_top)
         return
     if coluna == "Documento":
         _abrir_lancamento_por_indice(linha)
@@ -8701,6 +8821,9 @@ def dialogo_notas_cliente() -> None:
         f"{inteiro(len(linhas))} notas em aberto. "
         f"Vencidas: {brl(vencido)}. A vencer: {brl(a_vencer)}."
     )
+    if st.session_state.get("otop_numero"):
+        st.info(mensagem_os_top(str(st.session_state.otop_numero)))
+        botao_oficina_top("link_os_top_notas")
     st.session_state.nx_ids_notas = [int(valor) for valor in linhas["id"].tolist()]
     descricoes = (
         linhas["descricao"].map(lambda valor: texto_limpo(valor) or "—")
@@ -8714,7 +8837,7 @@ def dialogo_notas_cliente() -> None:
     st.session_state.nx_os_oficina_notas = os_oficina
     st.session_state.nx_os_top_notas = os_top
     pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
-    os_oficina_tela = com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina), "O.S.")
+    mapa_os = mapa_aberto_os_oficina(os_oficina)
     mostrar_aviso_os_top("notas")
     visivel = pd.DataFrame(
         {
@@ -8724,9 +8847,7 @@ def dialogo_notas_cliente() -> None:
             "Situação": ["Vencida" if flag else "A vencer" for flag in linhas["eh_vencida"]],
             "Valor da dívida": linhas["divida"],
             "Pedido": pedidos_tela,
-            "O.S. NeXT": rotulo_os(os_next),
-            "O.S. Oficina": os_oficina_tela,
-            "O. TOP": links_os_top(os_top),
+            "O.S.": cards_os(os_next, os_oficina, os_top, mapa_os),
             "Baixar": ["Baixar"] * len(linhas),
         }
     )
@@ -8752,17 +8873,11 @@ def dialogo_notas_cliente() -> None:
                 150,
                 "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
             ),
-            "O.S. NeXT": coluna_rotulo(
-                "O.S. NeXT",
-                100,
-                "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
+            "O.S.": coluna_rotulo(
+                "O.S.",
+                180,
+                "Nome em cima e código embaixo. Clique para abrir a O.S.",
             ),
-            "O.S. Oficina": coluna_rotulo(
-                "O.S. Oficina",
-                160,
-                "Clique para abrir a O.S. da Oficina Integrada. O número fica em cima e o valor em aberto embaixo.",
-            ),
-            "O. TOP": coluna_os_top(),
             "Baixar": st.column_config.ButtonColumn(
                 "Baixar",
                 type="primary",
@@ -8781,6 +8896,7 @@ def dialogo_notas_cliente() -> None:
             pedidos=pedidos,
             os_next=os_next,
             os_oficina=os_oficina,
+            os_top=os_top,
             fechar_notas=True,
         )
 
@@ -8872,12 +8988,14 @@ def listar_next_abertas(
     leve = len(contas) > LIMITE_GRADE_IMAGEM
     if leve:
         pedidos_tela = com_uma_linha(pedidos, mapa_pedido, "PV")
-        os_next_tela = com_uma_linha(os_next, {}, "O.S.")
-        os_oficina_tela = com_uma_linha(os_oficina, mapa_os, "O.S.") if os_oficina else os_oficina
     else:
         pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
-        os_next_tela = rotulo_os(os_next)
-        os_oficina_tela = com_aberto(os_oficina, mapa_os, "O.S.") if os_oficina else os_oficina
+    if mostrar_vinculo and not leve:
+        os_tela = cards_os(os_next, os_oficina, os_top, mapa_os)
+    elif mostrar_vinculo:
+        os_tela = celulas_os(os_next, os_oficina, os_top, mapa_os)
+    else:
+        os_tela = []
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -8896,9 +9014,7 @@ def listar_next_abertas(
         "Baixar": ["Baixar"] * len(contas),
     }
     if mostrar_vinculo:
-        colunas["O.S. NeXT"] = _sem_vazio(os_next_tela) if leve else os_next_tela
-        colunas["O.S. Oficina"] = _sem_vazio(os_oficina_tela) if leve else os_oficina_tela
-        colunas["O. TOP"] = links_os_top(os_top)
+        colunas["O.S."] = os_tela
         baixar = colunas.pop("Baixar")
         colunas["Baixar"] = baixar
     if mostrar_dias:
@@ -8916,17 +9032,16 @@ def listar_next_abertas(
         }
         if mostrar_vinculo:
             colunas = {
-                **{chave: colunas[chave] for chave in list(colunas) if chave not in {"Baixar", "O.S. NeXT", "O.S. Oficina", "O. TOP"}},
-                "O.S. NeXT": _sem_vazio(os_next_tela) if leve else os_next_tela,
-                "O.S. Oficina": _sem_vazio(os_oficina_tela) if leve else os_oficina_tela,
-                "O. TOP": links_os_top(os_top),
+                **{chave: colunas[chave] for chave in list(colunas) if chave not in {"Baixar", "O.S."}},
+                "O.S.": os_tela,
                 "Baixar": colunas["Baixar"],
             }
     if mostrar_excluir and usuario_admin():
         colunas["Excluir"] = ["Excluir"] * len(contas)
     visivel = pd.DataFrame(colunas)
-    exceto = {"Baixar", "Pedido", "O.S. NeXT", "O.S. Oficina", "O. TOP", "Excluir"}
-    if leve:
+    exceto = {"Baixar", "Pedido", "O.S.", "Excluir"}
+    os_em_lista = "O.S." in visivel.columns and any(isinstance(valor, list) for valor in visivel["O.S."])
+    if leve or os_em_lista:
         tabela = visivel
     elif mostrar_dias and "Dias vencidos" in visivel.columns:
         tabela = pintar_dias_vencidos(visivel, "Dias vencidos", exceto, VERMELHO if vermelho else "")
@@ -8963,24 +9078,14 @@ def listar_next_abertas(
             on_click=_clique_excluir_pagar(chave_ids, f"{chave_ids}_excluir"),
             key=f"{chave_ids}_excluir",
         )
-    if mostrar_vinculo:
-        config["O.S. NeXT"] = coluna_numero(
-            leve,
-            "O.S. NeXT",
-            100,
-            "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
-            _clique_os(f"{chave_ids}_os_next", f"{chave_ids}_os_next_click", False),
-            f"{chave_ids}_os_next_click",
+    if mostrar_vinculo and not leve:
+        config["O.S."] = coluna_rotulo(
+            "O.S.",
+            180,
+            "Nome em cima e código embaixo. Clique para abrir a O.S.",
         )
-        config["O.S. Oficina"] = coluna_numero(
-            leve,
-            "O.S. Oficina",
-            160,
-            "Clique para abrir a O.S. da Oficina Integrada e o valor ainda em aberto.",
-            _clique_os(f"{chave_ids}_os_oficina", f"{chave_ids}_os_oficina_click", True),
-            f"{chave_ids}_os_oficina_click",
-        )
-        config["O. TOP"] = coluna_os_top()
+    elif mostrar_vinculo:
+        config["O.S."] = coluna_os_botao(f"{chave_ids}_os_click")
     if mostrar_dias:
         config["Dias vencidos"] = st.column_config.NumberColumn("Dias vencidos", format="%d", width="small")
     chave_grade = f"{chave_ids}_grade"
@@ -9008,6 +9113,7 @@ def listar_next_abertas(
             pedidos=pedidos,
             os_next=os_next,
             os_oficina=os_oficina,
+            os_top=os_top,
         )
 
 
@@ -9061,12 +9167,14 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
         mapa_os = {}
     if leve:
         pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
-        os_next_tela = _sem_vazio(com_uma_linha(os_next, {}, "O.S."))
-        os_oficina_tela = _sem_vazio(com_uma_linha(os_oficina, mapa_os, "O.S."))
     else:
         pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
-        os_next_tela = rotulo_os(os_next)
-        os_oficina_tela = com_aberto(os_oficina, mapa_os, "O.S.")
+    if mostrar_vinculo and not leve:
+        os_tela = cards_os(os_next, os_oficina, os_top, mapa_os)
+    elif mostrar_vinculo:
+        os_tela = celulas_os(os_next, os_oficina, os_top, mapa_os)
+    else:
+        os_tela = []
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -9083,9 +9191,7 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
             "Pagamento": colunas["Pagamento"],
             "Valor pago": colunas["Valor pago"],
             "Pedido": pedidos_tela,
-            "O.S. NeXT": os_next_tela,
-            "O.S. Oficina": os_oficina_tela,
-            "O. TOP": links_os_top(os_top),
+            "O.S.": os_tela,
             "Ver documento": colunas["Ver documento"],
             "Reabrir baixa": colunas["Reabrir baixa"],
         }
@@ -9127,24 +9233,14 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
             on_click=_clique_excluir_pagar("nx_ids_recentes", "nx_click_excluir_recentes", "recentes"),
             key="nx_click_excluir_recentes",
         )
-    if mostrar_vinculo:
-        config["O.S. NeXT"] = coluna_numero(
-            leve,
-            "O.S. NeXT",
-            100,
-            "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
-            _clique_os("nx_os_next_recentes", "nx_click_os_next_recentes", False),
-            "nx_click_os_next_recentes",
+    if mostrar_vinculo and not leve:
+        config["O.S."] = coluna_rotulo(
+            "O.S.",
+            180,
+            "Nome em cima e código embaixo. Clique para abrir a O.S.",
         )
-        config["O.S. Oficina"] = coluna_numero(
-            leve,
-            "O.S. Oficina",
-            160,
-            "Clique para abrir a O.S. da Oficina Integrada e o valor ainda em aberto.",
-            _clique_os("nx_os_oficina_recentes", "nx_click_os_oficina_recentes", True),
-            "nx_click_os_oficina_recentes",
-        )
-        config["O. TOP"] = coluna_os_top()
+    elif mostrar_vinculo:
+        config["O.S."] = coluna_os_botao("nx_click_os_recentes")
     chave_grade = "nx_grade_recentes"
     clique_rotulo = None if leve else _celula_da_grade(chave_grade)
     opcoes_grade = {
@@ -9170,6 +9266,7 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
             pedidos=pedidos,
             os_next=os_next,
             os_oficina=os_oficina,
+            os_top=os_top,
             origem="recentes",
         )
 
@@ -10237,8 +10334,7 @@ def _painel_operacao_contas(tipo: str) -> None:
                 )
                 + "Pedido abre o pedido de venda. Baixar abre juros e multa."
                 + (
-                    " O.S. NeXT abre a ordem no NeXT. O.S. Oficina abre a ordem na Oficina Integrada. "
-                    "O. TOP abre o painel da Oficina Top para procurar a O.S. citada como OS # na observação."
+                    " O.S. reúne Os Top, Os Int. e Os Nex."
                     if tipo == "receber"
                     else ""
                 )
@@ -10268,8 +10364,7 @@ def _painel_operacao_contas(tipo: str) -> None:
                 st.caption(
                     "No dia seguinte ao vencimento, se não forem quitadas, passam para a lista vermelha. "
                     "Pedido abre o pedido de venda. "
-                    "O.S. NeXT abre a ordem no NeXT. O.S. Oficina abre a ordem na Oficina Integrada. "
-                    "O. TOP abre o painel da Oficina Top para procurar a O.S. citada como OS # na observação."
+                    "O.S. reúne Os Top, Os Int. e Os Nex."
                 )
                 listar_next_abertas(
                     a_vencer,
@@ -10612,12 +10707,14 @@ def painel_contas_next() -> None:
             mapa_oficina = {}
         if leve:
             pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
-            os_next_tela = _sem_vazio(com_uma_linha(os_next, {}, "O.S."))
-            os_oficina_tela = _sem_vazio(com_uma_linha(os_oficina, mapa_oficina, "O.S."))
         else:
             pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
-            os_next_tela = rotulo_os(os_next)
-            os_oficina_tela = com_aberto(os_oficina, mapa_oficina, "O.S.")
+        if tipo == "receber" and not leve:
+            os_tela = cards_os(os_next, os_oficina, os_top, mapa_oficina)
+        elif tipo == "receber":
+            os_tela = celulas_os(os_next, os_oficina, os_top, mapa_oficina)
+        else:
+            os_tela = []
         if tipo == "receber":
             totais_divida = [
                 _total_divida_linha(
@@ -10666,9 +10763,7 @@ def painel_contas_next() -> None:
             "Pedido": pedidos_tela,
         }
         if tipo == "receber":
-            grade["O.S. NeXT"] = os_next_tela
-            grade["O.S. Oficina"] = os_oficina_tela
-            grade["O. TOP"] = os_top
+            grade["O.S."] = os_tela
         grade["Valor total da dívida"] = totais_divida
         grade["Documento"] = ["Ver documento" if flag else "Baixar" for flag in quitado_flag]
         if tipo == "pagar" and usuario_admin():
@@ -10683,21 +10778,17 @@ def painel_contas_next() -> None:
             "Se o documento já reúne os dois, a O.S. não entra outra vez. "
             "Baixar abre juros, multa e o pagamento. Ver documento abre a ficha do que já foi baixado."
             + (
-                " Pedido, O.S. NeXT e O.S. Oficina abrem o documento. "
-                "O. TOP abre o painel da Oficina Top."
+                " Pedido abre o pedido. O.S. reúne Os Top, Os Int. e Os Nex."
                 if tipo == "receber"
                 else ""
             )
         )
         tabela = visivel
-        if tipo == "receber" and "O. TOP" in visivel.columns:
-            tabela = visivel.copy()
-            tabela["O. TOP"] = links_os_top(tabela["O. TOP"].tolist())
         if not leve and "Dias vencidos" in visivel.columns:
             tabela = pintar_dias_vencidos(
                 tabela,
                 "Dias vencidos",
-                {"Pedido", "O.S. NeXT", "O.S. Oficina", "O. TOP", "Valor total da dívida", "Documento", "Excluir"},
+                {"Pedido", "O.S.", "Valor total da dívida", "Documento", "Excluir"},
                 VERMELHO,
             )
         chave_grade = f"nx_grade_lancamento_{tipo}"
@@ -10724,23 +10815,15 @@ def painel_contas_next() -> None:
                     click_pedido_lancamento,
                     "nx_click_pedido_grade",
                 ),
-                "O.S. NeXT": coluna_numero(
-                    leve,
-                    "O.S. NeXT",
-                    100,
-                    "Clique para abrir a ordem de serviço do NeXT ligada ao pedido.",
-                    _clique_os("nx_os_next_lancamento", "nx_click_os_next_lancamento", False),
-                    "nx_click_os_next_lancamento",
+                "O.S.": (
+                    coluna_os_botao("nx_click_os_lancamento")
+                    if leve
+                    else coluna_rotulo(
+                        "O.S.",
+                        180,
+                        "Nome em cima e código embaixo. Clique para abrir a O.S.",
+                    )
                 ),
-                "O.S. Oficina": coluna_numero(
-                    leve,
-                    "O.S. Oficina",
-                    160,
-                    "Clique para abrir a O.S. da Oficina Integrada e o valor ainda em aberto.",
-                    _clique_os("nx_os_oficina_lancamento", "nx_click_os_oficina_lancamento", True),
-                    "nx_click_os_oficina_lancamento",
-                ),
-                "O. TOP": coluna_os_top(52),
                 "Valor total da dívida": st.column_config.NumberColumn(
                     "Valor total da dívida",
                     format="R$ %.2f",
@@ -10764,9 +10847,7 @@ def painel_contas_next() -> None:
                 ),
         }
         if tipo != "receber":
-            config_grade.pop("O.S. NeXT", None)
-            config_grade.pop("O.S. Oficina", None)
-            config_grade.pop("O. TOP", None)
+            config_grade.pop("O.S.", None)
         opcoes_grade = {
             "width": "stretch",
             "hide_index": True,
@@ -10790,6 +10871,7 @@ def painel_contas_next() -> None:
                 pedidos=pedidos,
                 os_next=os_next,
                 os_oficina=os_oficina,
+                os_top=os_top,
             )
         i1, i2, i3 = st.columns([1, 1, 2])
         i1.download_button(
