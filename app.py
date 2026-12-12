@@ -441,6 +441,17 @@ ALTURA_LINHA_PLANILHA = 72
 
 def mostrar_planilha(dados, **kwargs):
     kwargs.setdefault("row_height", ALTURA_LINHA_PLANILHA)
+    st.html(
+        """
+        <style>
+        [data-testid="stDataFrame"] button {
+          white-space: pre-line;
+          line-height: 1.15;
+          height: auto;
+        }
+        </style>
+        """
+    )
     return st.dataframe(dados, **kwargs)
 
 
@@ -7383,21 +7394,26 @@ def mapa_aberto_os_oficina(numeros: list[str]) -> dict[str, float]:
     return saida
 
 
-def rotulo_numero_aberto(texto: str, mapa: dict[str, float]) -> str:
+def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") -> str:
     partes = []
     for parte in str(texto or "").split(","):
         numero = _chave_numero(parte)
         if not numero:
             continue
+        nome = f"{prefixo} {numero}".strip()
         if numero in mapa:
-            partes.append(f"{numero} · {brl(mapa[numero])}")
+            partes.append(f"{nome}\n{brl(mapa[numero])}")
         else:
-            partes.append(numero)
-    return ", ".join(partes)
+            partes.append(nome)
+    return "\n".join(partes)
 
 
-def com_aberto(numeros: list[str], mapa: dict[str, float]) -> list[str]:
-    return [rotulo_numero_aberto(numero, mapa) for numero in numeros]
+def com_aberto(numeros: list[str], mapa: dict[str, float], prefixo: str = "") -> list[str]:
+    return [rotulo_numero_aberto(numero, mapa, prefixo) for numero in numeros]
+
+
+def rotulo_os(numeros: list[str]) -> list[str]:
+    return [rotulo_numero_aberto(numero, {}, "O.S.") for numero in numeros]
 
 
 def _soma_em_aberto(texto: str, mapa: dict[str, float]) -> float:
@@ -8443,8 +8459,8 @@ def dialogo_notas_cliente() -> None:
     st.session_state.nx_os_next_notas = os_next
     st.session_state.nx_os_oficina_notas = os_oficina
     st.session_state.nx_os_top_notas = os_top
-    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos))
-    os_oficina_tela = com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina))
+    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
+    os_oficina_tela = com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina), "O.S.")
     mostrar_aviso_os_top("notas")
     visivel = pd.DataFrame(
         {
@@ -8454,7 +8470,7 @@ def dialogo_notas_cliente() -> None:
             "Situação": ["Vencida" if flag else "A vencer" for flag in linhas["eh_vencida"]],
             "Valor da dívida": linhas["divida"],
             "Pedido": pedidos_tela,
-            "O.S. NeXT": os_next,
+            "O.S. NeXT": rotulo_os(os_next),
             "O.S. Oficina": os_oficina_tela,
             "O. TOP": links_os_top(os_top),
             "Baixar": ["Baixar"] * len(linhas),
@@ -8587,8 +8603,8 @@ def listar_next_abertas(
         st.session_state[f"{chave_ids}_os_next"] = os_next
         st.session_state[f"{chave_ids}_os_oficina"] = os_oficina
         st.session_state[f"{chave_ids}_os_top"] = os_top
-    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos))
-    os_oficina_tela = com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina)) if os_oficina else os_oficina
+    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
+    os_oficina_tela = com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina), "O.S.") if os_oficina else os_oficina
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -8607,7 +8623,7 @@ def listar_next_abertas(
         "Baixar": ["Baixar"] * len(contas),
     }
     if mostrar_vinculo:
-        colunas["O.S. NeXT"] = os_next
+        colunas["O.S. NeXT"] = rotulo_os(os_next)
         colunas["O.S. Oficina"] = os_oficina_tela
         colunas["O. TOP"] = links_os_top(os_top)
         baixar = colunas.pop("Baixar")
@@ -8628,7 +8644,7 @@ def listar_next_abertas(
         if mostrar_vinculo:
             colunas = {
                 **{chave: colunas[chave] for chave in list(colunas) if chave not in {"Baixar", "O.S. NeXT", "O.S. Oficina", "O. TOP"}},
-                "O.S. NeXT": os_next,
+                "O.S. NeXT": rotulo_os(os_next),
                 "O.S. Oficina": os_oficina_tela,
                 "O. TOP": links_os_top(os_top),
                 "Baixar": colunas["Baixar"],
@@ -8734,7 +8750,7 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
     st.session_state.nx_ids_recentes = [int(valor) for valor in contas["id"].tolist()]
     pedidos = [numero_pedido_texto(valor) for valor in contas["descricao"].tolist()]
     st.session_state.nx_pedidos_recentes = pedidos
-    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos))
+    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -8755,8 +8771,8 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
             "Pagamento": colunas["Pagamento"],
             "Valor pago": colunas["Valor pago"],
             "Pedido": pedidos_tela,
-            "O.S. NeXT": os_next,
-            "O.S. Oficina": com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina)),
+            "O.S. NeXT": rotulo_os(os_next),
+            "O.S. Oficina": com_aberto(os_oficina, mapa_aberto_os_oficina(os_oficina), "O.S."),
             "O. TOP": links_os_top(os_top),
             "Ver documento": colunas["Ver documento"],
             "Reabrir baixa": colunas["Reabrir baixa"],
@@ -10205,7 +10221,7 @@ def painel_contas_next() -> None:
         st.session_state.nx_ids_lancamento = [int(valor) for valor in frame["id"].tolist()]
         st.session_state.nx_modo_lancamento = ["ver" if flag else "baixar" for flag in quitado_flag]
         st.session_state.nx_pedidos_lancamento = pedidos
-        pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos))
+        pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
         grade = {
             "Código": frame["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
             "Duplicata": frame["duplicata"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -10224,8 +10240,8 @@ def painel_contas_next() -> None:
             st.session_state.nx_os_oficina_lancamento = os_oficina
             st.session_state.nx_os_top_lancamento = os_top
             mapa_oficina = mapa_aberto_os_oficina(os_oficina)
-            grade["O.S. NeXT"] = os_next
-            grade["O.S. Oficina"] = com_aberto(os_oficina, mapa_oficina)
+            grade["O.S. NeXT"] = rotulo_os(os_next)
+            grade["O.S. Oficina"] = com_aberto(os_oficina, mapa_oficina, "O.S.")
             grade["O. TOP"] = os_top
         else:
             os_oficina = [""] * len(quitado_flag)
