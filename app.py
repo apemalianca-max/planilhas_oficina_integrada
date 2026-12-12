@@ -8178,25 +8178,6 @@ def valor_os_next(numero: str) -> float | None:
     return _numero_documento(total)
 
 
-def _conta_os_em_aberto(numero: str, oficina: bool) -> bool:
-    if oficina:
-        codigo = numero_os(numero)
-        conta = conta_baixa_os(codigo, None) if codigo is not None else None
-    else:
-        conta = conta_baixa_os_next(numero)
-    return bool(conta) and str(conta["quitado"] or "").strip().casefold() != "sim"
-
-
-def linha_com_documento_aberto(oficina: str, os_next: str) -> bool:
-    for numero in _numeros_vinculo(oficina):
-        if _conta_os_em_aberto(numero, True):
-            return True
-    for numero in _numeros_vinculo(os_next):
-        if _conta_os_em_aberto(numero, False):
-            return True
-    return False
-
-
 def click_lancamento_grade() -> None:
     click = st.session_state.get("nx_click_lancamento")
     ids = list(st.session_state.get("nx_ids_lancamento") or [])
@@ -8215,7 +8196,8 @@ def click_lancamento_grade() -> None:
     pedido = pedidos[indice] if indice < len(pedidos) else ""
     oficina = oficinas[indice] if indice < len(oficinas) else ""
     proxima = proximas[indice] if indice < len(proximas) else ""
-    if _numeros_vinculo(pedido) and (_numeros_vinculo(oficina) or _numeros_vinculo(proxima)):
+    ver = indice < len(modos) and modos[indice] == "ver"
+    if not ver and _numeros_vinculo(pedido) and (_numeros_vinculo(oficina) or _numeros_vinculo(proxima)):
         st.session_state.nx_baixa_docs = {
             "pedido": pedido,
             "os_oficina": oficina,
@@ -8225,7 +8207,7 @@ def click_lancamento_grade() -> None:
         st.session_state.fin_baixa_id = None
         return
     st.session_state.nx_baixa_docs = None
-    abrir_baixa_next(int(ids[indice]), False, indice < len(modos) and modos[indice] == "ver")
+    abrir_baixa_next(int(ids[indice]), False, ver)
 
 
 def fechar_baixa_documentos() -> None:
@@ -10180,15 +10162,10 @@ def painel_contas_next() -> None:
             tuple(params),
         )
         if tipo == "receber" and not frame.empty:
-            pedidos_ordem = [numero_pedido_texto(valor) for valor in frame["historico"].tolist()]
-            os_next_ordem, os_oficina_ordem, _os_top_ordem = rotulos_os_pedido(pedidos_ordem)
             frame = frame.copy()
             frame["_aberto_vinculo"] = [
                 str(situacao or "").strip().casefold() != "sim"
-                or linha_com_documento_aberto(oficina, proxima)
-                for situacao, oficina, proxima in zip(
-                    frame["quitado"], os_oficina_ordem, os_next_ordem, strict=True
-                )
+                for situacao in frame["quitado"]
             ]
         if not frame.empty:
             abertos = frame["_aberto_vinculo"].tolist() if "_aberto_vinculo" in frame.columns else None
