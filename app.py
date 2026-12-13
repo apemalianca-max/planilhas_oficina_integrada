@@ -469,15 +469,16 @@ ALTURA_LINHA_PLANILHA = 72
 ALTURA_LINHA_ROTULO = 112
 LIMITE_BAIXAS_RECENTES = 300
 LIMITE_GRADE_IMAGEM = 80
-_LARGURA_HISTORICO = 280
-_LARGURA_OBSERVACAO = 340
+_LARGURA_HISTORICO = 320
+_LARGURA_OBSERVACAO = 420
+_LINHAS_TEXTO_GRADE = 4
 
 
 def _linhas_do_texto(texto: str, largura: int) -> int:
     bruto = str(texto or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not bruto or bruto == "—":
         return 1
-    caracteres = max(12, (largura - 16) // 9)
+    caracteres = max(16, (largura - 16) // 7)
     total = 0
     for bloco in bruto.split("\n"):
         palavras = bloco.split()
@@ -506,12 +507,12 @@ def _linhas_do_texto(texto: str, largura: int) -> int:
 
 
 def _altura_linhas_grade(linhas: int) -> int:
-    linhas = max(1, linhas)
-    return 14 + 20 * (linhas - 1) + 28
+    linhas = max(1, min(linhas, _LINHAS_TEXTO_GRADE))
+    return 14 + 20 * (linhas - 1) + 8
 
 
 def altura_textos_pagar(historicos, observacoes, minimo: int) -> int:
-    """Altura da linha para caber o histórico e a observação inteiros.
+    """Altura da linha na medida do texto, sem esticar pelo lançamento mais longo.
 
     A grade só quebra o texto quando a linha passa de 4rem.
     """
@@ -522,7 +523,7 @@ def altura_textos_pagar(historicos, observacoes, minimo: int) -> int:
         maior = max(maior, _linhas_do_texto(texto, _LARGURA_OBSERVACAO))
     if maior <= 1:
         return minimo
-    return max(minimo, 80, _altura_linhas_grade(maior))
+    return max(minimo, 72, _altura_linhas_grade(maior))
 
 
 def mostrar_planilha(dados, **kwargs):
