@@ -945,12 +945,144 @@ def _sql_os_por_produto(termo: str) -> tuple[str, str, list]:
     )
 
 
+def _palavras_os_oficina(termo: str) -> list[str]:
+    return [
+        parte
+        for parte in re.split(r"[\s,;]+", (termo or "").strip())
+        if len(_compacto_busca(parte)) >= 2
+    ][:12]
+
+
+def _bloco_campos_os(palavra: str) -> tuple[str, list]:
+    campos = (
+        "id_os",
+        "nome_cliente",
+        "placa",
+        "placa_veiculo",
+        "modelo",
+        "marca",
+        "chassi",
+        "cidade",
+        "mecanico",
+        "descricao",
+        "obs",
+        "nome_funcionario",
+    )
+    partes = [comparar_busca(campo) for campo in campos]
+    params = [like(palavra)] * len(campos)
+    compacto = _compacto_busca(palavra)
+    if len(compacto) >= 3:
+        for campo in ("placa", "placa_veiculo", "obs"):
+            partes.append(comparar_compacto(campo))
+            params.append(like(compacto))
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _filtro_peca_pedido(palavra: str) -> tuple[str, list]:
+    partes = [comparar_busca(campo) for campo in ("v.produto", "v.cod_original", "v.cod_fabricante")]
+    params = [like(palavra)] * len(partes)
+    compacto = _compacto_busca(palavra)
+    if len(compacto) >= 3:
+        partes.append(comparar_compacto("v.produto"))
+        params.append(like(compacto))
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _subquery_os_observacao(placas: list[str], pecas: list[str], coluna: str) -> tuple[str, list]:
+    """Pedidos em que a observação tem a placa e a mesma venda tem a peça."""
+    if coluna not in {"os_oficina", "codos"}:
+        raise ValueError(coluna)
+    filtros_peca = []
+    params: list = []
+    for peca in pecas:
+        sql, vals = _filtro_peca_pedido(peca)
+        filtros_peca.append(sql)
+        params.extend(vals)
+    filtros_placa = []
+    for placa in placas:
+        filtros_placa.append(comparar_compacto("d.observacoes"))
+        params.append(like(_compacto_busca(placa)))
+    sql = (
+        "SELECT ltrim(trim(d." + coluna + "), '0') "
+        "FROM ("
+        "SELECT DISTINCT ltrim(trim(COALESCE(v.codvenda, '')), '0') AS codvenda "
+        "FROM next_venda_item v WHERE " + " AND ".join(filtros_peca) +
+        ") pecas "
+        "JOIN next_pedido_detalhe d "
+        "ON ltrim(trim(COALESCE(d.codvenda, '')), '0') = pecas.codvenda "
+        "WHERE trim(COALESCE(d." + coluna + ", '')) <> '' AND " + " AND ".join(filtros_placa)
+    )
+    return sql, params
+
+
+def _where_busca_os_oficina(termo: str) -> tuple[str, list]:
+    """Placa na observação do pedido, cruzada com a peça, aponta a O.S."""
+    palavras = _palavras_os_oficina(termo)
+    if not palavras:
+        return "", []
+    placas = []
+    outras = []
+    for palavra in palavras:
+        if placas_no_texto(palavra):
+            placas.append(palavra)
+        else:
+            outras.append(palavra)
+    blocos = []
+    params: list = []
+    if placas and outras:
+        trechos = []
+        for palavra in placas + outras:
+            sql, vals = _bloco_campos_os(palavra)
+            trechos.append(sql)
+            params.extend(vals)
+        sub, vals_cruz = _subquery_os_observacao(placas, outras, "os_oficina")
+        blocos.append(
+            "(("
+            + " AND ".join(trechos)
+            + ") OR ltrim(CAST(oficina_os.id_os AS TEXT), '0') IN ("
+            + sub
+            + "))"
+        )
+        params.extend(vals_cruz)
+    else:
+        trechos = []
+        for palavra in palavras:
+            sql, vals = _bloco_campos_os(palavra)
+            trechos.append(sql)
+            params.extend(vals)
+        if len(outras) >= 1 and not placas:
+            peca_filtros = []
+            peca_params: list = []
+            for palavra in outras:
+                sql, vals = _filtro_peca_pedido(palavra)
+                peca_filtros.append(sql)
+                peca_params.extend(vals)
+            peca = (
+                "ltrim(CAST(oficina_os.id_os AS TEXT), '0') IN ("
+                "SELECT ltrim(trim(d.os_oficina), '0') "
+                "FROM next_venda_item v "
+                "JOIN next_pedido_detalhe d "
+                "ON ltrim(trim(COALESCE(d.codvenda, '')), '0') = ltrim(trim(COALESCE(v.codvenda, '')), '0') "
+                "WHERE trim(COALESCE(d.os_oficina, '')) <> '' AND "
+                + " AND ".join(peca_filtros)
+                + ")"
+            )
+            blocos.append("((" + " AND ".join(trechos) + ") OR " + peca + ")")
+            params.extend(peca_params)
+        else:
+            blocos.extend(trechos)
+    if not blocos:
+        return "", []
+    return " AND " + " AND ".join(blocos), params
+
+
 def aba_os() -> None:
     f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
     texto = f1.text_input(
         "Pesquisar",
-        placeholder="Cliente, placa, serviço, mecânico, observação ou nº da OS",
+        placeholder="Placa e peça do pedido, cliente, serviço ou nº da OS",
         key="busca_os",
+        help="A placa na observação do pedido é cruzada com a peça desse pedido para achar a ordem.",
     )
     produto = f2.text_input(
         "Produto",
@@ -970,24 +1102,9 @@ def aba_os() -> None:
 
     params: list = []
     where = " WHERE 1=1"
-    where += text_clause(
-        [
-            "id_os",
-            "nome_cliente",
-            "placa",
-            "placa_veiculo",
-            "modelo",
-            "marca",
-            "chassi",
-            "cidade",
-            "mecanico",
-            "descricao",
-            "obs",
-            "nome_funcionario",
-        ],
-        texto,
-        params,
-    )
+    clausula_texto, params_texto = _where_busca_os_oficina(texto)
+    where += clausula_texto
+    params.extend(params_texto)
     with_produto, filtro_produto, params_produto = _sql_os_por_produto(produto)
     where += filtro_produto
     where += date_clause("data_entrada", inicio, fim, params)
@@ -11776,7 +11893,17 @@ def _clausula_os(palavra: str) -> tuple[str, list]:
 
 
 def _where_os(termo: str) -> tuple[str, list]:
-    return _where_por_palavras(termo, _clausula_os)
+    palavras = _palavras_busca(termo)
+    placas = [palavra for palavra in palavras if placas_no_texto(palavra)]
+    outras = [palavra for palavra in palavras if palavra not in placas]
+    geral, params = _where_por_palavras(termo, _clausula_os)
+    if not placas or not outras:
+        return geral, params
+    sub, vals = _subquery_os_observacao(placas, outras, "codos")
+    cruz = "ltrim(COALESCE(CAST(o.codigo AS TEXT), ''), '0') IN (" + sub + ")"
+    if not geral:
+        return " WHERE " + cruz, vals
+    return " WHERE (" + geral.removeprefix(" WHERE ") + ") OR " + cruz, list(params) + vals
 
 
 def _legenda_cruz(ativa: str) -> tuple[str, str]:
