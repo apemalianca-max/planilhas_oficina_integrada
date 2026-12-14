@@ -7538,20 +7538,21 @@ def _svg_rotulo(texto: str, largura: int = 148) -> str:
     linhas = [parte.strip() for parte in str(texto or "").split("\n") if parte.strip()]
     if not linhas:
         return ""
-    altura = 34 if len(linhas) == 1 else 18 + len(linhas) * 22
+    fonte = 12
+    passo = 15
+    altura = max(ALTURA_LINHA_ROTULO - 8, 16 + len(linhas) * passo)
     partes = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura}" height="{altura}" viewBox="0 0 {largura} {altura}">',
         f'<rect x="0.5" y="0.5" width="{largura - 1}" height="{altura - 1}" rx="8" fill="#ffffff" stroke="#9dc7b4"/>',
     ]
-    passo = 20
-    inicio = (altura - passo * (len(linhas) - 1)) / 2 + 5
+    inicio = (altura - passo * (len(linhas) - 1)) / 2 + 4
     for indice, linha in enumerate(linhas):
         seguro = html.escape(linha, quote=False)
         cor = "#145c45" if indice == 0 or linha.startswith("Os ") else "#1a2e28"
         y = inicio + indice * passo
         partes.append(
             f'<text x="{largura / 2}" y="{y}" text-anchor="middle" '
-            f'font-family="Poppins, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="{cor}">'
+            f'font-family="Poppins, Segoe UI, sans-serif" font-size="{fonte}" font-weight="600" fill="{cor}">'
             f"{seguro}</text>"
         )
     partes.append("</svg>")
@@ -10676,16 +10677,32 @@ def painel_contas_next() -> None:
         <style>
         .st-key-nx_btn_pagar button,
         .st-key-nx_btn_receber button {
-          min-height: 3.1rem;
-          font-size: 1.15rem !important;
-          font-weight: 800 !important;
-          letter-spacing: 0.03em;
+          min-height: 2.75rem;
+          min-width: 7.5rem;
+          font-size: 1rem !important;
+          font-weight: 700 !important;
+          letter-spacing: 0;
           border-width: 2px !important;
         }
         .st-key-nx_btn_pagar button p,
+        .st-key-nx_btn_receber button p,
+        .st-key-nx_btn_pagar [data-testid="stMarkdownContainer"],
+        .st-key-nx_btn_receber [data-testid="stMarkdownContainer"] {
+          font-size: 1rem !important;
+          font-weight: 700 !important;
+          line-height: 1.2 !important;
+          white-space: nowrap !important;
+          overflow: visible !important;
+          text-overflow: clip !important;
+          width: auto !important;
+          min-width: max-content !important;
+          max-width: none !important;
+          text-align: center !important;
+        }
+        .st-key-nx_btn_receber button,
         .st-key-nx_btn_receber button p {
-          font-size: 1.15rem !important;
-          font-weight: 800 !important;
+          color: #f4fbf7 !important;
+          -webkit-text-fill-color: #f4fbf7 !important;
         }
         .st-key-ultimas_nx_contas button,
         .st-key-ultimas_nx_contas button p {
@@ -10699,7 +10716,7 @@ def painel_contas_next() -> None:
         </style>
         """
     )
-    cabeca, ultimas, conta, voltar = st.columns([1.35, 1.9, 2.4, 0.65], vertical_alignment="center")
+    cabeca, ultimas, conta, voltar = st.columns([1.15, 1.7, 3.2, 0.75], vertical_alignment="center")
     cabeca.subheader("Lançamentos")
     atual = st.session_state.nx_visualizar
     if ultimas.button("Últimas baixas", key="ultimas_nx_contas", width="stretch"):
@@ -10709,7 +10726,7 @@ def painel_contas_next() -> None:
         "Pagar",
         key="nx_btn_pagar",
         type="primary" if atual == "Contas a pagar" else "secondary",
-        width="stretch",
+        width=150,
         on_click=_escolher_conta,
         args=("Contas a pagar",),
     )
@@ -10717,7 +10734,7 @@ def painel_contas_next() -> None:
         "Receber",
         key="nx_btn_receber",
         type="primary" if atual == "Contas a receber" else "secondary",
-        width="stretch",
+        width=150,
         on_click=_escolher_conta,
         args=("Contas a receber",),
     )
@@ -11558,27 +11575,239 @@ def _liga_obs_orcamento() -> str:
     )
 
 
-def _where_pedido(termo: str) -> tuple[str, list]:
-    if not termo:
+def _palavras_busca(termo: str) -> list[str]:
+    texto = (termo or "").strip()
+    if not texto:
+        return []
+    palavras = [parte for parte in texto.split() if len(_compacto_busca(parte)) >= 2]
+    return palavras or [texto]
+
+
+def _where_por_palavras(termo: str, montar) -> tuple[str, list]:
+    palavras = _palavras_busca(termo)
+    if not palavras:
         return "", []
+    blocos = []
+    params: list = []
+    for palavra in palavras:
+        sql, vals = montar(palavra)
+        blocos.append(sql)
+        params.extend(vals)
+    return " WHERE " + " AND ".join(blocos), params
+
+
+def _match_texto_os(alias: str, palavra: str) -> tuple[str, list]:
+    partes = [comparar_busca(f"{alias}.veiculo"), comparar_busca(f"{alias}.observacoes")]
+    params = [like(palavra), like(palavra)]
+    compacto = _compacto_busca(palavra)
+    if len(compacto) >= 3:
+        partes.append(comparar_compacto(f"{alias}.veiculo"))
+        params.append(like(compacto))
+        partes.append(comparar_compacto(f"{alias}.observacoes"))
+        params.append(like(compacto))
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _clausula_pedido(palavra: str) -> tuple[str, list]:
     partes = []
     params: list = []
-    if termo.isdigit():
+    if palavra.isdigit():
         partes.append("ltrim(COALESCE(v.codvenda, ''), '0') = ?")
-        params.append(str(int(termo)))
+        params.append(str(int(palavra)))
     else:
         partes.append("v.codvenda = ?")
-        params.append(termo)
-    for campo in ("v.cliente", "v.produto"):
+        params.append(palavra)
+    for campo in ("v.cliente", "v.produto", "v.cod_fabricante", "v.cod_original"):
         partes.append(comparar_busca(campo))
-        params.append(like(termo))
+        params.append(like(palavra))
     sql_obs, params_obs = _sql_obs_detalhe(
         "ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(d.codvenda, ''), '0')",
-        termo,
+        palavra,
     )
     partes.append(sql_obs)
     params.extend(params_obs)
-    return " WHERE " + " OR ".join(partes), params
+    veiculo, params_vei = _match_texto_os("osx", palavra)
+    partes.append(
+        "EXISTS (SELECT 1 FROM next_pedido_detalhe dpl "
+        "JOIN next_os osx ON ltrim(COALESCE(dpl.codos, ''), '0') = ltrim(COALESCE(osx.codigo, ''), '0') "
+        "WHERE ltrim(COALESCE(dpl.codvenda, ''), '0') = ltrim(COALESCE(v.codvenda, ''), '0') AND "
+        + veiculo
+        + ")"
+    )
+    params.extend(params_vei)
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _where_pedido(termo: str) -> tuple[str, list]:
+    return _where_por_palavras(termo, _clausula_pedido)
+
+
+def _where_pedidos_sem_item(termo: str, numero_exato: str) -> tuple[str, list]:
+    params: list = []
+    blocos = []
+    for palavra in _palavras_busca(termo):
+        condicao, vals = _condicoes_obs_detalhe(palavra)
+        vals = list(vals)
+        if palavra.isdigit():
+            condicao += " OR ltrim(COALESCE(d.codvenda, ''), '0') = ?"
+            vals.append(str(int(palavra)))
+        else:
+            condicao += " OR d.codvenda = ?"
+            vals.append(palavra)
+        veiculo, params_vei = _match_texto_os("osx", palavra)
+        condicao += (
+            " OR EXISTS (SELECT 1 FROM next_os osx "
+            "WHERE ltrim(COALESCE(d.codos, ''), '0') = ltrim(COALESCE(osx.codigo, ''), '0') AND "
+            + veiculo
+            + ")"
+        )
+        vals.extend(params_vei)
+        blocos.append("(" + condicao + ")")
+        params.extend(vals)
+    where = " AND " + " AND ".join(blocos) if blocos else ""
+    if numero_exato:
+        where += " AND ltrim(COALESCE(d.codvenda, ''), '0') = ?"
+        params.append(numero_exato)
+    return where, params
+
+
+def _clausula_orcamento(palavra: str) -> tuple[str, list]:
+    partes = []
+    params: list = []
+    if palavra.isdigit():
+        partes.append("ltrim(COALESCE(CAST(o.numero AS TEXT), ''), '0') = ?")
+        params.append(str(int(palavra)))
+    else:
+        partes.append("o.numero = ?")
+        params.append(palavra)
+    partes.append(comparar_busca("o.cliente"))
+    params.append(like(palavra))
+    partes.append(
+        "EXISTS (SELECT 1 FROM next_orcamento_item i "
+        "JOIN next_produto p ON p.codigo = i.codproduto "
+        "WHERE i.codorcamento = o.numero AND ("
+        + " OR ".join(
+            comparar_busca(campo)
+            for campo in ("p.descricao", "i.codproduto", "p.cod_fabricante", "p.cod_original")
+        )
+        + "))"
+    )
+    params.extend([like(palavra)] * 4)
+    sql_obs, params_obs = _sql_obs_detalhe(_liga_obs_orcamento(), palavra)
+    partes.append(sql_obs)
+    params.extend(params_obs)
+    veiculo, params_vei = _match_texto_os("osx", palavra)
+    partes.append(
+        "EXISTS (SELECT 1 FROM next_pedido_detalhe dpl "
+        "JOIN next_os osx ON ltrim(COALESCE(dpl.codos, ''), '0') = ltrim(COALESCE(osx.codigo, ''), '0') "
+        "WHERE ltrim(COALESCE(dpl.codorcamento, ''), '0') = ltrim(COALESCE(o.numero, ''), '0') AND "
+        + veiculo
+        + ")"
+    )
+    params.extend(params_vei)
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _where_orcamento(termo: str) -> tuple[str, list]:
+    return _where_por_palavras(termo, _clausula_orcamento)
+
+
+def _clausula_os(palavra: str) -> tuple[str, list]:
+    partes = []
+    params: list = []
+    if palavra.isdigit():
+        partes.append("ltrim(COALESCE(CAST(o.codigo AS TEXT), ''), '0') = ?")
+        params.append(str(int(palavra)))
+    else:
+        partes.append("o.codigo = ?")
+        params.append(palavra)
+    for campo in (
+        "o.cliente",
+        "o.veiculo",
+        "o.funcionario",
+        "o.observacoes",
+        "o.problema",
+        "o.entrada",
+        "o.diagnostico",
+    ):
+        partes.append(comparar_busca(campo))
+        params.append(like(palavra))
+    compacto = _compacto_busca(palavra)
+    if len(compacto) >= 3:
+        for campo in ("o.veiculo", "o.observacoes", "o.problema"):
+            partes.append(comparar_compacto(campo))
+            params.append(like(compacto))
+    partes.append(
+        "EXISTS (SELECT 1 FROM next_os_item i "
+        "LEFT JOIN next_produto p ON p.codigo = i.codproduto "
+        "WHERE ltrim(COALESCE(i.codos, ''), '0') = ltrim(COALESCE(o.codigo, ''), '0') AND ("
+        + " OR ".join(
+            comparar_busca(campo)
+            for campo in ("p.descricao", "i.codproduto", "p.cod_fabricante", "p.cod_original")
+        )
+        + "))"
+    )
+    params.extend([like(palavra)] * 4)
+    partes.append(
+        "EXISTS (SELECT 1 FROM next_os_servico s "
+        "LEFT JOIN next_servico sv ON sv.codigo = s.codservico "
+        "WHERE ltrim(COALESCE(s.codos, ''), '0') = ltrim(COALESCE(o.codigo, ''), '0') AND ("
+        + comparar_busca("sv.descricao")
+        + " OR "
+        + comparar_busca("s.codservico")
+        + "))"
+    )
+    params.extend([like(palavra)] * 2)
+    partes.append(
+        "EXISTS (SELECT 1 FROM next_pedido_detalhe dped "
+        "JOIN next_venda_item v ON ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(dped.codvenda, ''), '0') "
+        "WHERE ltrim(COALESCE(dped.codos, ''), '0') = ltrim(COALESCE(o.codigo, ''), '0') AND ("
+        + " OR ".join(comparar_busca(campo) for campo in ("v.produto", "v.cod_fabricante", "v.cod_original"))
+        + "))"
+    )
+    params.extend([like(palavra)] * 3)
+    sql_obs, params_obs = _sql_obs_detalhe(
+        "ltrim(COALESCE(d.codos, ''), '0') = ltrim(COALESCE(o.codigo, ''), '0')",
+        palavra,
+    )
+    partes.append(sql_obs)
+    params.extend(params_obs)
+    return "(" + " OR ".join(partes) + ")", params
+
+
+def _where_os(termo: str) -> tuple[str, list]:
+    return _where_por_palavras(termo, _clausula_os)
+
+
+def _legenda_cruz(ativa: str) -> tuple[str, str]:
+    if ativa == "os":
+        return (
+            "Placa e peça, cliente, veículo ou número",
+            "Os mais recentes aparecem primeiro. "
+            "A pesquisa combina as palavras: placa e nome da peça, em qualquer ordem, "
+            "além de cliente, veículo e número da ordem. "
+            "Abrir entra na ordem. Imprimir gera a via da O.S.",
+        )
+    if ativa == "pedido":
+        return (
+            "Placa e peça, cliente, pedido ou observação",
+            "Os mais recentes aparecem primeiro. "
+            "A pesquisa combina as palavras: placa e nome da peça, em qualquer ordem, "
+            "além de cliente, pedido e observação. "
+            "Abrir entra no pedido. Imprimir gera a via do pedido.",
+        )
+    if ativa == "orcamento":
+        return (
+            "Placa e peça, cliente, orçamento ou observação",
+            "Os mais recentes aparecem primeiro. "
+            "A pesquisa combina as palavras: placa e nome da peça, em qualquer ordem, "
+            "além de cliente, orçamento e observação. "
+            "Abrir entra no orçamento. Imprimir gera a via do orçamento.",
+        )
+    return (
+        "Número, cliente ou texto do documento",
+        "Os mais recentes aparecem primeiro. Abrir entra no documento.",
+    )
 
 
 def _grade_documentos(lista: pd.DataFrame, pessoa: str) -> None:
@@ -13580,9 +13809,10 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
                     if chave != ativa:
                         st.session_state.cruz_lista = chave
                         st.rerun()
+    placeholder, legenda = _legenda_cruz(ativa)
     termo = st.text_input(
         "Pesquisar documento",
-        placeholder="Número, cliente, placa, O.S. ou texto da observação",
+        placeholder=placeholder,
         key="busca_cruzamento",
     ).strip()
     numero_exato = ""
@@ -13617,22 +13847,7 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
             """
             params_lista = list(params)
             if termo or numero_exato:
-                params_det: list = []
-                if termo:
-                    condicao_det, params_det = _condicoes_obs_detalhe(termo)
-                    where_det = " AND (" + condicao_det
-                    if termo.isdigit():
-                        where_det += " OR ltrim(d.codvenda, '0') = ?"
-                        params_det.append(str(int(termo)))
-                    else:
-                        where_det += " OR d.codvenda = ?"
-                        params_det.append(termo)
-                    where_det += ")"
-                else:
-                    where_det = ""
-                if numero_exato:
-                    where_det += " AND ltrim(COALESCE(d.codvenda, ''), '0') = ?"
-                    params_det.append(numero_exato)
+                where_det, params_det = _where_pedidos_sem_item(termo, numero_exato)
                 sql_pedidos = f"""
                     SELECT codigo, data, pessoa, situacao, itens, valor, observacao FROM (
                         {sql_pedidos}
@@ -13661,13 +13876,7 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
         elif ativa == "orcamento":
             garantir_orcamento_item()
             garantir_pedido_detalhe()
-            where, params = _where_doc(termo, "o.numero", ["o.cliente"])
-            if termo:
-                where += " OR EXISTS (SELECT 1 FROM next_orcamento_item i JOIN next_produto p ON p.codigo = i.codproduto WHERE i.codorcamento = o.numero AND " + comparar_busca("p.descricao") + ")"
-                params.append(like(termo))
-                sql_obs, params_obs = _sql_obs_detalhe(_liga_obs_orcamento(), termo)
-                where += " OR " + sql_obs
-                params.extend(params_obs)
+            where, params = _where_orcamento(termo)
             lista = query(
                 f"""
                 SELECT o.numero AS codigo, o.emissao AS data, o.cliente AS pessoa, o.status AS situacao,
@@ -13723,18 +13932,7 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
         else:
             garantir_os_detalhe()
             garantir_pedido_detalhe()
-            where, params = _where_doc(
-                termo,
-                "o.codigo",
-                ["o.cliente", "o.veiculo", "o.funcionario", "o.observacoes", "o.problema", "o.entrada"],
-            )
-            if termo:
-                sql_obs, params_obs = _sql_obs_detalhe(
-                    "ltrim(COALESCE(d.codos, ''), '0') = ltrim(COALESCE(o.codigo, ''), '0')",
-                    termo,
-                )
-                where += " OR " + sql_obs
-                params.extend(params_obs)
+            where, params = _where_os(termo)
             where, params = _e_numero_exato(where, params, "o.codigo", numero_exato)
             lista = query(
                 f"""
@@ -13755,11 +13953,7 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
     if lista.empty and ativa == "pedido" and (numero_exato or termo.isdigit()):
         st.info(f"Não há pedido {numero_exato or str(int(termo))} na carga de vendas do NeXT.")
         return
-    st.caption(
-        "Os mais recentes aparecem primeiro. "
-        "A pesquisa acha o pedido e o orçamento pela observação, inclusive placa e O.S. anotadas nela. "
-        "Abrir entra no documento. Imprimir gera a via de pedido, orçamento ou O.S."
-    )
+    st.caption(legenda)
     _grade_documentos(lista, pessoa)
     _executar_impressao_cruz()
     if mostrar_dialogo_baixa():
