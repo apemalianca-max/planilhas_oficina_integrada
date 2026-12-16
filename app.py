@@ -7636,6 +7636,21 @@ def mapa_aberto_os_oficina(numeros: list[str]) -> dict[str, float]:
     return {chave: completo[chave] for chave in chaves if chave in completo}
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _codigos_receber_abertos() -> set[str]:
+    frame = query(
+        """
+        SELECT ltrim(COALESCE(codigo, ''), '0') AS codigo
+        FROM next_lancamento
+        WHERE tipo = 'receber'
+          AND lower(trim(coalesce(quitado, ''))) <> 'sim'
+        """
+    )
+    if frame.empty:
+        return set()
+    return {str(valor) for valor in frame["codigo"].tolist() if str(valor or "").strip()}
+
+
 _PASSO_ROTULO = 16
 _FOLGA_ROTULO = 4
 
@@ -7695,6 +7710,45 @@ def _svg_rotulo(texto: str, largura: int = 148, altura_tela: int = 0) -> str:
 
 def _cartoes(grupos: list[list[str]], largura: int, altura: int) -> list[str]:
     return [_svg_rotulo("\n".join(grupo), largura, altura) if grupo else "" for grupo in grupos]
+
+
+@lru_cache(maxsize=64)
+def _marcador(marcado: bool, altura: int) -> str:
+    largura = 36
+    lado = 18
+    x = (largura - lado) / 2
+    y = max(0, (altura - lado) / 2)
+    fundo = "#0c6b4d" if marcado else "#ffffff"
+    sinal = ""
+    if marcado:
+        sinal = (
+            f'<path d="M{x + 4:.1f} {y + 9:.1f} l3.2 3.4 l7-7.4" fill="none" '
+            f'stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
+        )
+    desenho = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura}" height="{altura}" '
+        f'viewBox="0 0 {largura} {altura}">'
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{lado}" height="{lado}" rx="3" '
+        f'fill="{fundo}" stroke="#0c6b4d" stroke-width="1.6"/>'
+        f"{sinal}</svg>"
+    )
+    return "data:image/svg+xml;utf8," + quote(desenho, safe="")
+
+
+def _chaves_os_abertas(
+    oficina: str,
+    os_next: str,
+    mapa_oficina: dict[str, float],
+    abertos_next: set[str],
+) -> list[str]:
+    chaves = []
+    for numero in _numeros_vinculo(oficina):
+        if float(mapa_oficina.get(numero, 0) or 0) > 0.004:
+            chaves.append(f"oficina:{numero}")
+    for numero in _numeros_vinculo(os_next):
+        if numero in abertos_next:
+            chaves.append(f"next:{numero}")
+    return chaves
 
 
 def com_aberto(numeros: list[str], mapa: dict[str, float], prefixo: str = "") -> list[str]:
@@ -7865,7 +7919,15 @@ def coluna_numero(leve: bool, titulo: str, largura, ajuda: str, ao_clicar, chave
 
 
 _COLUNAS_ROTULO = {"Pedido", "O.S."}
-_COLUNAS_GRADE = _COLUNAS_ROTULO | {"Documento", "Ver documento", "Baixar", "Reabrir baixa", "Excluir"}
+_COLUNAS_GRADE = _COLUNAS_ROTULO | {
+    "Documento",
+    "Ver documento",
+    "Baixar",
+    "Reabrir baixa",
+    "Excluir",
+    "Marcar",
+    "Marcar O.S.",
+}
 _CHAVES_GRADE = (
     "nx_grade_recentes",
     "nx_grade_notas",
@@ -7887,8 +7949,9 @@ def _pausar_listas_financeiras() -> bool:
     return bool(
         st.session_state.get("next_baixa_id")
         or st.session_state.get("nx_excluir_id")
-        or         st.session_state.get("nx_baixa_docs")
-        or st.session_state.get("nx_baixa_lote")
+        or st.session_state.get("nx_baixa_docs")
+        or st.session_state.get("nx_baixa_lote") is not None
+        or st.session_state.get("nx_baixa_lote_os")
         or st.session_state.get("fin_baixa_id")
         or st.session_state.get("nx_os_da_conta")
         or st.session_state.get("nx_pedido_da_conta")
@@ -8867,27 +8930,38 @@ def fechar_baixa_documentos() -> None:
     st.session_state.nx_baixa_docs = None
 
 
-def click_selecionar_lote() -> None:
-    click = st.session_state.get("nx_click_selecionar")
-    ids = list(st.session_state.get("nx_ids_lancamento") or [])
-    modos = list(st.session_state.get("nx_modo_lancamento") or [])
-    if click is None:
-        return
-    try:
-        indice = click.row
-    except AttributeError:
-        indice = click["row"]
-    if not isinstance(indice, int) or not 0 <= indice < len(ids):
-        return
-    if indice < len(modos) and modos[indice] == "ver":
-        return
-    conta_id = int(ids[indice])
-    atual = [int(valor) for valor in (st.session_state.get("nx_lote_marcados") or [])]
-    if conta_id in atual:
-        atual = [valor for valor in atual if valor != conta_id]
+def _alternar_marca(chave_lista: str, valor) -> None:
+    atual = list(st.session_state.get(chave_lista) or [])
+    if valor in atual:
+        atual = [item for item in atual if item != valor]
     else:
-        atual.append(conta_id)
-    st.session_state.nx_lote_marcados = atual
+        atual.append(valor)
+    st.session_state[chave_lista] = atual
+
+
+def _alternar_marca_linha(indice: int, coluna: str) -> None:
+    if coluna == "Marcar":
+        ids = list(st.session_state.get("nx_ids_lancamento") or [])
+        modos = list(st.session_state.get("nx_modo_lancamento") or [])
+        if not isinstance(indice, int) or not 0 <= indice < len(ids):
+            return
+        if indice < len(modos) and modos[indice] == "ver":
+            return
+        _alternar_marca("nx_lote_marcados", int(ids[indice]))
+        return
+    if coluna != "Marcar O.S.":
+        return
+    grupos = list(st.session_state.get("nx_os_aberta_lancamento") or [])
+    if not isinstance(indice, int) or not 0 <= indice < len(grupos):
+        return
+    chaves = list(grupos[indice] or [])
+    if not chaves:
+        return
+    atuais = {str(valor) for valor in (st.session_state.get("nx_lote_os") or [])}
+    if all(chave in atuais for chave in chaves):
+        st.session_state.nx_lote_os = [valor for valor in atuais if valor not in chaves]
+    else:
+        st.session_state.nx_lote_os = list(atuais | set(chaves))
 
 
 def _abrir_lote_receber() -> None:
@@ -8903,12 +8977,23 @@ def _abrir_lote_receber() -> None:
         conta_id = int(valor)
         if conta_id in abertos and conta_id not in escolhidos:
             escolhidos.append(conta_id)
-    if not escolhidos:
-        st.session_state.nx_lote_aviso = "Use Selecionar nas contas em aberto. Conta quitada não entra na baixa em lote."
+    visiveis = {
+        chave
+        for grupo in (st.session_state.get("nx_os_aberta_lancamento") or [])
+        for chave in (grupo or [])
+    }
+    ordens: list[str] = []
+    for valor in st.session_state.get("nx_lote_os") or []:
+        chave = str(valor)
+        if chave in visiveis and chave not in ordens:
+            ordens.append(chave)
+    if not escolhidos and not ordens:
+        st.session_state.nx_lote_aviso = "Marque o documento ou a O.S. em aberto. Conta quitada não entra na baixa em lote."
         return
     st.session_state.nx_lote_aviso = None
     st.session_state.nx_lote_ignorados = 0
     st.session_state.nx_baixa_lote = escolhidos
+    st.session_state.nx_baixa_lote_os = ordens
     st.session_state.nx_lote_quando = date.today()
     st.session_state.nx_lote_encargos = False
     st.session_state.nx_baixa_docs = None
@@ -8918,6 +9003,7 @@ def _abrir_lote_receber() -> None:
 
 def fechar_baixa_lote() -> None:
     st.session_state.nx_baixa_lote = None
+    st.session_state.nx_baixa_lote_os = None
     st.session_state.nx_lote_ignorados = 0
     st.session_state.pop("nx_lote_quando", None)
     st.session_state.pop("nx_lote_encargos", None)
@@ -8942,56 +9028,164 @@ def _contas_do_lote(ids: list[int]) -> pd.DataFrame:
     )
 
 
+def _encargos_do_saldo(saldo: float, vencimento, quando: date, encargos: bool) -> tuple[float, float]:
+    if not encargos:
+        return 0.0, 0.0
+    return encargos_legais(saldo, dias_em_atraso(vencimento, "Nao", quando))
+
+
+def _linha_os_lote(chave: str) -> dict | None:
+    origem, _, numero = str(chave).partition(":")
+    if origem == "oficina":
+        codigo = numero_os(numero)
+        if codigo is None:
+            return None
+        conta = conta_baixa_os(codigo, None)
+        if not conta or str(conta.get("quitado") or "").strip().casefold() == "sim":
+            return None
+        frame = query(
+            """
+            SELECT id, nome, os, vencimento,
+                   COALESCE(valor, 0) AS valor,
+                   COALESCE(valor_pago, 0) AS valor_pago,
+                   quitado, obs_conta, dt_pagamento
+            FROM oficina_financeiro
+            WHERE id = ?
+            """,
+            (int(conta["id"]),),
+        )
+        if frame.empty:
+            return None
+        linha = frame.iloc[0]
+        return {
+            "origem": "oficina",
+            "id": int(linha["id"]),
+            "codigo": f"O.S. {numero}",
+            "cliente": texto_limpo(linha["nome"]) or "—",
+            "vencimento": linha["vencimento"],
+            "valor": linha["valor"],
+            "valor_pago": linha["valor_pago"],
+            "obs_conta": linha["obs_conta"],
+            "dt_pagamento": linha["dt_pagamento"],
+        }
+    if origem != "next":
+        return None
+    conta = conta_baixa_os_next(numero)
+    if not conta or str(conta.get("quitado") or "").strip().casefold() == "sim":
+        return None
+    linha = buscar_next(int(conta["id"]))
+    if linha is None:
+        return None
+    return {
+        "origem": "next",
+        "id": int(linha["id"]),
+        "codigo": f"O.S. NeXT {numero}",
+        "cliente": texto_limpo(linha["nome"]) or "—",
+        "vencimento": linha["vencimento"],
+        "valor": linha["valor"],
+        "valor_pago": linha["valor_pago"],
+        "obs_conta": linha["obs_conta"],
+        "dt_pagamento": linha["dt_pagamento"],
+    }
+
+
+def _previa_lote(ids: list[int], ordens: list[str], quando: date, encargos: bool) -> list[dict]:
+    itens = []
+    vistos = set()
+    contas = _contas_do_lote(ids)
+    if not contas.empty:
+        for linha in contas.to_dict("records"):
+            if str(linha.get("quitado") or "").strip().casefold() == "sim":
+                continue
+            saldo = round(max(0.0, valor_banco(linha["valor"]) - valor_banco(linha["valor_pago"])), 2)
+            juros, multa = _encargos_do_saldo(saldo, linha["vencimento"], quando, encargos)
+            itens.append(
+                {
+                    "origem": "next",
+                    "id": int(linha["id"]),
+                    "codigo": texto_limpo(linha.get("codigo")) or "—",
+                    "cliente": texto_limpo(linha.get("nome")) or "—",
+                    "vencimento": linha["vencimento"],
+                    "valor_pago": linha["valor_pago"],
+                    "obs_conta": linha.get("obs_conta"),
+                    "dt_pagamento": linha.get("dt_pagamento"),
+                    "saldo": saldo,
+                    "juros": juros,
+                    "multa": multa,
+                }
+            )
+            vistos.add(int(linha["id"]))
+    for chave in ordens:
+        linha = _linha_os_lote(chave)
+        if linha is None:
+            continue
+        if linha["origem"] == "next" and int(linha["id"]) in vistos:
+            continue
+        saldo = round(max(0.0, valor_banco(linha["valor"]) - valor_banco(linha["valor_pago"])), 2)
+        juros, multa = _encargos_do_saldo(saldo, linha["vencimento"], quando, encargos)
+        itens.append({**linha, "saldo": saldo, "juros": juros, "multa": multa})
+        if linha["origem"] == "next":
+            vistos.add(int(linha["id"]))
+    return itens
+
+
 def _salvar_lote_receber(ids: list[int]) -> None:
     quando = data_iso(st.session_state.get("nx_lote_quando"))
     if quando is None:
         st.error("Informe a data do pagamento.")
         return
     encargos = bool(st.session_state.get("nx_lote_encargos"))
-    contas = _contas_do_lote(ids)
-    if contas.empty:
-        st.error("Essas contas não estão mais em contas a receber.")
+    ordens = [str(valor) for valor in (st.session_state.get("nx_baixa_lote_os") or [])]
+    itens = _previa_lote(ids, ordens, quando, encargos)
+    if not itens:
+        st.error("Nenhuma conta em aberto para baixar.")
         return
-    feitos = 0
-    for linha in contas.to_dict("records"):
-        if str(linha.get("quitado") or "").strip().casefold() == "sim":
-            continue
-        saldo = round(max(0.0, valor_banco(linha["valor"]) - valor_banco(linha["valor_pago"])), 2)
-        dias = dias_em_atraso(linha["vencimento"], "Nao", quando)
-        juros, multa = encargos_legais(saldo, dias) if encargos else (0.0, 0.0)
-        pago_desta = round(saldo + juros + multa, 2)
-        pago_total = round(valor_banco(linha["valor_pago"]) + pago_desta, 2)
+    for item in itens:
+        pago_desta = round(item["saldo"] + item["juros"] + item["multa"], 2)
+        pago_total = round(valor_banco(item["valor_pago"]) + pago_desta, 2)
         obs = obs_com_novo_pagamento(
-            sem_cruzamento(texto_banco(linha.get("obs_conta"))),
-            ja_pago=valor_banco(linha["valor_pago"]),
-            data_anterior=data_iso(linha.get("dt_pagamento")),
+            sem_cruzamento(texto_banco(item.get("obs_conta"))),
+            ja_pago=valor_banco(item["valor_pago"]),
+            data_anterior=data_iso(item.get("dt_pagamento")),
             pago_desta=pago_desta,
             data_nova=quando,
             quitar=True,
             reabrir=False,
         )
-        gravar_next_baixa(
-            int(linha["id"]),
-            pago=pago_total,
-            juros=juros,
-            multa=multa,
-            quando=quando,
-            obs=obs,
-            quitar=True,
-        )
-        feitos += 1
-    if feitos <= 0:
-        st.error("Nenhuma conta em aberto para baixar.")
-        return
-    st.session_state.next_baixa_aviso = feitos
+        if item["origem"] == "oficina":
+            gravar_conta_baixa(
+                int(item["id"]),
+                pago=pago_total,
+                juros=item["juros"],
+                multa=item["multa"],
+                quando=quando,
+                obs=obs,
+                quitar=True,
+            )
+        else:
+            gravar_next_baixa(
+                int(item["id"]),
+                pago=pago_total,
+                juros=item["juros"],
+                multa=item["multa"],
+                quando=quando,
+                obs=obs,
+                quitar=True,
+            )
+    st.session_state.next_baixa_aviso = len(itens)
     st.session_state.next_baixa_aviso_texto = (
-        f"Baixa de {inteiro(feitos)} documento(s) registrada em {data_br(quando)}."
+        f"Baixa de {inteiro(len(itens))} documento(s) registrada em {data_br(quando)}."
     )
-    gravados = {int(linha["id"]) for linha in contas.to_dict("records")}
+    gravados = {int(item["id"]) for item in itens if item["origem"] == "next"}
     st.session_state.nx_lote_marcados = [
         int(valor)
         for valor in (st.session_state.get("nx_lote_marcados") or [])
         if int(valor) not in gravados
+    ]
+    st.session_state.nx_lote_os = [
+        str(valor)
+        for valor in (st.session_state.get("nx_lote_os") or [])
+        if str(valor) not in set(ordens)
     ]
     fechar_baixa_lote()
     st.cache_data.clear()
@@ -9001,34 +9195,19 @@ def _salvar_lote_receber(ids: list[int]) -> None:
 @st.dialog("Baixa dos selecionados", width="large", on_dismiss=fechar_baixa_lote)
 def dialogo_baixa_lote() -> None:
     ids = [int(valor) for valor in (st.session_state.get("nx_baixa_lote") or [])]
-    if not ids:
-        return
-    contas = _contas_do_lote(ids)
-    if contas.empty:
-        st.warning("Essas contas não estão mais em contas a receber.")
-        return
-    abertas = contas[contas["quitado"].map(lambda valor: str(valor or "").strip().casefold() != "sim")]
-    if abertas.empty:
-        st.info("Os documentos selecionados já estão quitados.")
+    ordens = [str(valor) for valor in (st.session_state.get("nx_baixa_lote_os") or [])]
+    if not ids and not ordens:
         return
     quando = data_iso(st.session_state.get("nx_lote_quando")) or date.today()
     encargos = bool(st.session_state.get("nx_lote_encargos"))
-    saldos = []
-    juros_lista = []
-    multas = []
-    for linha in abertas.itertuples(index=False):
-        saldo = round(max(0.0, valor_banco(linha.valor) - valor_banco(linha.valor_pago)), 2)
-        dias = dias_em_atraso(linha.vencimento, "Nao", quando)
-        juros, multa = encargos_legais(saldo, dias) if encargos else (0.0, 0.0)
-        saldos.append(saldo)
-        juros_lista.append(juros)
-        multas.append(multa)
-    total = round(sum(saldos) + sum(juros_lista) + sum(multas), 2)
-    ignorados = int(st.session_state.get("nx_lote_ignorados") or 0)
+    itens = _previa_lote(ids, ordens, quando, encargos)
+    if not itens:
+        st.info("Os documentos marcados já estão quitados.")
+        return
+    total = round(sum(item["saldo"] + item["juros"] + item["multa"] for item in itens), 2)
     st.caption(
-        f"{inteiro(len(abertas))} documento(s) em aberto. "
+        f"{inteiro(len(itens))} documento(s) em aberto. "
         f"O pagamento quita o saldo de cada um em {data_br(quando)}."
-        + (f" {inteiro(ignorados)} já quitado(s) ficou de fora." if ignorados else "")
     )
     data_col, encargos_col = st.columns([1, 1.4], vertical_alignment="bottom")
     data_col.date_input("Data do pagamento", format="DD/MM/YYYY", key="nx_lote_quando")
@@ -9039,12 +9218,12 @@ def dialogo_baixa_lote() -> None:
     )
     visivel = pd.DataFrame(
         {
-            "Código": abertas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
-            "Cliente": abertas["nome"].map(lambda valor: texto_limpo(valor) or "—"),
-            "Vencimento": abertas["vencimento"].map(lambda valor: data_br(valor) or "—"),
-            "Saldo": saldos,
-            "Juros": juros_lista,
-            "Multa": multas,
+            "Documento": [item["codigo"] for item in itens],
+            "Cliente": [item["cliente"] for item in itens],
+            "Vencimento": [data_br(item["vencimento"]) or "—" for item in itens],
+            "Saldo": [item["saldo"] for item in itens],
+            "Juros": [item["juros"] for item in itens],
+            "Multa": [item["multa"] for item in itens],
         }
     )
     st.dataframe(
@@ -10661,7 +10840,7 @@ def _dialogos_contas() -> None:
         dialogo_baixa_next()
     elif st.session_state.get("nx_baixa_docs"):
         dialogo_baixa_documentos()
-    elif st.session_state.get("nx_baixa_lote"):
+    elif st.session_state.get("nx_baixa_lote") is not None or st.session_state.get("nx_baixa_lote_os"):
         dialogo_baixa_lote()
     elif st.session_state.get("nx_os_da_conta") and st.session_state.get("cruz_doc_id"):
         dialogo_documento_cruz()
@@ -11178,6 +11357,11 @@ def painel_contas_next() -> None:
             altura_card = _altura_caixa(maior)
             pedidos_tela = _cartoes(grupos_pedido, 148, altura_card)
             os_tela = _cartoes(grupos_os, 176, altura_card)
+            abertos_next = _codigos_receber_abertos()
+            st.session_state.nx_os_aberta_lancamento = [
+                _chaves_os_abertas(oficina, proximo, mapa_oficina, abertos_next)
+                for proximo, oficina in zip(os_next, os_oficina, strict=True)
+            ]
             leve = False
         else:
             os_next = []
@@ -11238,11 +11422,20 @@ def painel_contas_next() -> None:
         }
         if tipo == "receber":
             grade["O.S."] = os_tela
+            marcas_os = {str(valor) for valor in (st.session_state.get("nx_lote_os") or [])}
+            grade["Marcar O.S."] = [
+                _marcador(bool(chaves) and all(chave in marcas_os for chave in chaves), altura_card)
+                if chaves
+                else None
+                for chaves in st.session_state.nx_os_aberta_lancamento
+            ]
         grade["Valor total da dívida"] = totais_divida
         if tipo == "receber":
             marcados = {int(valor) for valor in (st.session_state.get("nx_lote_marcados") or [])}
-            grade["Selecionar"] = [
-                None if flag else ("Selecionado" if int(conta_id) in marcados else "Selecionar")
+            grade["Marcar"] = [
+                None
+                if flag
+                else _marcador(int(conta_id) in marcados, altura_card)
                 for flag, conta_id in zip(quitado_flag, frame["id"].tolist(), strict=True)
             ]
         grade["Documento"] = ["Ver documento" if flag else "Baixar" for flag in quitado_flag]
@@ -11259,7 +11452,7 @@ def painel_contas_next() -> None:
             "Data pagto. é a data em que o documento foi pago. "
             "Baixar abre juros, multa e o pagamento. Ver documento abre a ficha do que já foi baixado."
             + (
-                " Selecionar aparece só na conta em aberto. "
+                " O marcador da conta e o da O.S. aparecem só quando estão em aberto. "
                 "Baixar selecionados abre a conferência da data e do valor, e a baixa só grava ao confirmar. "
                 "Pedido abre o pedido. O.S. reúne Os Top, Os Int. e Os Nex."
                 if tipo == "receber"
@@ -11271,7 +11464,7 @@ def painel_contas_next() -> None:
             tabela = pintar_dias_vencidos(
                 tabela,
                 "Dias vencidos",
-                {"Pedido", "O.S.", "Valor total da dívida", "Documento", "Excluir", "Selecionar"},
+                {"Pedido", "O.S.", "Valor total da dívida", "Documento", "Excluir", "Marcar", "Marcar O.S."},
                 VERMELHO,
             )
         chave_grade = f"nx_grade_lancamento_{tipo}"
@@ -11307,12 +11500,15 @@ def painel_contas_next() -> None:
                         "Nome em cima e código embaixo. Clique para abrir a O.S.",
                     )
                 ),
-                "Selecionar": st.column_config.ButtonColumn(
-                    "Selecionar",
-                    width=118,
-                    help="Marca esta conta em aberto para a baixa em lote.",
-                    on_click=click_selecionar_lote,
-                    key="nx_click_selecionar",
+                "Marcar O.S.": st.column_config.ImageColumn(
+                    "Marcar O.S.",
+                    width=78,
+                    help="Marca a O.S. em aberto desta linha para a baixa em lote.",
+                ),
+                "Marcar": st.column_config.ImageColumn(
+                    "Marcar",
+                    width=70,
+                    help="Marca este documento em aberto para a baixa em lote.",
                 ),
                 "Valor total da dívida": st.column_config.NumberColumn(
                     "Valor total da dívida",
@@ -11338,7 +11534,8 @@ def painel_contas_next() -> None:
         }
         if tipo != "receber":
             config_grade.pop("O.S.", None)
-            config_grade.pop("Selecionar", None)
+            config_grade.pop("Marcar", None)
+            config_grade.pop("Marcar O.S.", None)
         if tipo == "receber" and altura_card:
             altura_grade = altura_card + 6
         else:
@@ -11387,7 +11584,10 @@ def painel_contas_next() -> None:
                 help="Abre a conferência das contas marcadas. A baixa só grava depois da confirmação.",
             )
         mostrar_planilha(tabela, **opcoes_grade)
-        if clique_rotulo:
+        if clique_rotulo and clique_rotulo[1] in {"Marcar", "Marcar O.S."}:
+            _alternar_marca_linha(clique_rotulo[0], clique_rotulo[1])
+            st.rerun()
+        elif clique_rotulo:
             _despachar_clique_grade(
                 clique_rotulo[0],
                 clique_rotulo[1],
