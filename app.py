@@ -7636,37 +7636,54 @@ def mapa_aberto_os_oficina(numeros: list[str]) -> dict[str, float]:
     return {chave: completo[chave] for chave in chaves if chave in completo}
 
 
-def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") -> str:
+_PASSO_ROTULO = 16
+_FOLGA_ROTULO = 4
+
+
+def _linhas_numero(texto: str, mapa: dict[str, float], prefixo: str = "") -> list[str]:
     partes = []
     for parte in str(texto or "").split(","):
         numero = _chave_numero(parte)
         if not numero:
             continue
         nome = f"{prefixo} {numero}".strip()
+        partes.append(nome)
         if numero in mapa:
-            partes.append(f"{nome}\n{brl(mapa[numero])}")
-        else:
-            partes.append(nome)
-    return _svg_rotulo("\n".join(partes))
+            partes.append(brl(mapa[numero]))
+    return partes
+
+
+def _altura_caixa(qtd: int) -> int:
+    if qtd <= 0:
+        return 0
+    return _FOLGA_ROTULO * 2 + _PASSO_ROTULO * qtd
+
+
+def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") -> str:
+    return _svg_rotulo("\n".join(_linhas_numero(texto, mapa, prefixo)))
 
 
 @lru_cache(maxsize=4096)
-def _svg_rotulo(texto: str, largura: int = 148) -> str:
+def _svg_rotulo(texto: str, largura: int = 148, altura_tela: int = 0) -> str:
     linhas = [parte.strip() for parte in str(texto or "").split("\n") if parte.strip()]
     if not linhas:
         return ""
-    fonte = 12
-    passo = 15
-    altura = max(ALTURA_LINHA_ROTULO - 8, 16 + len(linhas) * passo)
+    fonte = 13
+    caixa = _altura_caixa(len(linhas))
+    altura = caixa if altura_tela < caixa else altura_tela
+    topo = (altura - caixa) / 2
     partes = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura}" height="{altura}" viewBox="0 0 {largura} {altura}">',
-        f'<rect x="0.5" y="0.5" width="{largura - 1}" height="{altura - 1}" rx="8" fill="#ffffff" stroke="#9dc7b4"/>',
+        (
+            f'<rect x="0.5" y="{topo + 0.5}" width="{largura - 1}" height="{caixa - 1}" '
+            f'rx="6" fill="#ffffff" stroke="#9dc7b4"/>'
+        ),
     ]
-    inicio = (altura - passo * (len(linhas) - 1)) / 2 + 4
+    inicio = topo + _FOLGA_ROTULO + 12
     for indice, linha in enumerate(linhas):
         seguro = html.escape(linha, quote=False)
         cor = "#145c45" if indice == 0 or linha.startswith("Os ") else "#1a2e28"
-        y = inicio + indice * passo
+        y = inicio + indice * _PASSO_ROTULO
         partes.append(
             f'<text x="{largura / 2}" y="{y}" text-anchor="middle" '
             f'font-family="Poppins, Segoe UI, sans-serif" font-size="{fonte}" font-weight="600" fill="{cor}">'
@@ -7674,6 +7691,10 @@ def _svg_rotulo(texto: str, largura: int = 148) -> str:
         )
     partes.append("</svg>")
     return "data:image/svg+xml;utf8," + quote("".join(partes), safe="")
+
+
+def _cartoes(grupos: list[list[str]], largura: int, altura: int) -> list[str]:
+    return [_svg_rotulo("\n".join(grupo), largura, altura) if grupo else "" for grupo in grupos]
 
 
 def com_aberto(numeros: list[str], mapa: dict[str, float], prefixo: str = "") -> list[str]:
@@ -7738,11 +7759,16 @@ def _linhas_card_os(texto: str, nome: str, mapa: dict[str, float] | None) -> lis
     return linhas
 
 
-def card_os(os_next: str, os_oficina: str, os_top: str, mapa_os: dict[str, float] | None) -> str:
+def _linhas_os(os_next: str, os_oficina: str, os_top: str, mapa_os: dict[str, float] | None) -> list[str]:
     linhas = []
     linhas.extend(_linhas_card_os(os_top, "Os Top", None))
     linhas.extend(_linhas_card_os(os_oficina, "Os Int.", mapa_os))
     linhas.extend(_linhas_card_os(os_next, "Os Nex", None))
+    return linhas
+
+
+def card_os(os_next: str, os_oficina: str, os_top: str, mapa_os: dict[str, float] | None) -> str:
+    linhas = _linhas_os(os_next, os_oficina, os_top, mapa_os)
     if not linhas:
         return ""
     return _svg_rotulo("\n".join(linhas), 176)
@@ -8841,34 +8867,47 @@ def fechar_baixa_documentos() -> None:
     st.session_state.nx_baixa_docs = None
 
 
-def _abrir_lote_receber() -> None:
-    estado = st.session_state.get("nx_grade_lancamento_receber") or {}
-    try:
-        linhas = list(estado["selection"]["rows"])
-    except (KeyError, TypeError, AttributeError):
-        linhas = []
+def click_selecionar_lote() -> None:
+    click = st.session_state.get("nx_click_selecionar")
     ids = list(st.session_state.get("nx_ids_lancamento") or [])
     modos = list(st.session_state.get("nx_modo_lancamento") or [])
+    if click is None:
+        return
+    try:
+        indice = click.row
+    except AttributeError:
+        indice = click["row"]
+    if not isinstance(indice, int) or not 0 <= indice < len(ids):
+        return
+    if indice < len(modos) and modos[indice] == "ver":
+        return
+    conta_id = int(ids[indice])
+    atual = [int(valor) for valor in (st.session_state.get("nx_lote_marcados") or [])]
+    if conta_id in atual:
+        atual = [valor for valor in atual if valor != conta_id]
+    else:
+        atual.append(conta_id)
+    st.session_state.nx_lote_marcados = atual
+
+
+def _abrir_lote_receber() -> None:
+    ids = list(st.session_state.get("nx_ids_lancamento") or [])
+    modos = list(st.session_state.get("nx_modo_lancamento") or [])
+    abertos = {
+        int(ids[indice])
+        for indice, modo in enumerate(modos)
+        if modo != "ver" and indice < len(ids)
+    }
     escolhidos: list[int] = []
-    ja_quitados = 0
-    for indice in linhas:
-        if not isinstance(indice, int) or not 0 <= indice < len(ids):
-            continue
-        if indice < len(modos) and modos[indice] == "ver":
-            ja_quitados += 1
-            continue
-        conta_id = int(ids[indice])
-        if conta_id not in escolhidos:
+    for valor in st.session_state.get("nx_lote_marcados") or []:
+        conta_id = int(valor)
+        if conta_id in abertos and conta_id not in escolhidos:
             escolhidos.append(conta_id)
     if not escolhidos:
-        st.session_state.nx_lote_aviso = (
-            "Selecione ao menos uma conta em aberto. Conta já quitada abre em Ver documento."
-            if ja_quitados
-            else "Marque as contas em aberto na primeira coluna da lista."
-        )
+        st.session_state.nx_lote_aviso = "Use Selecionar nas contas em aberto. Conta quitada não entra na baixa em lote."
         return
     st.session_state.nx_lote_aviso = None
-    st.session_state.nx_lote_ignorados = ja_quitados
+    st.session_state.nx_lote_ignorados = 0
     st.session_state.nx_baixa_lote = escolhidos
     st.session_state.nx_lote_quando = date.today()
     st.session_state.nx_lote_encargos = False
@@ -8948,6 +8987,12 @@ def _salvar_lote_receber(ids: list[int]) -> None:
     st.session_state.next_baixa_aviso_texto = (
         f"Baixa de {inteiro(feitos)} documento(s) registrada em {data_br(quando)}."
     )
+    gravados = {int(linha["id"]) for linha in contas.to_dict("records")}
+    st.session_state.nx_lote_marcados = [
+        int(valor)
+        for valor in (st.session_state.get("nx_lote_marcados") or [])
+        if int(valor) not in gravados
+    ]
     fechar_baixa_lote()
     st.cache_data.clear()
     st.rerun()
@@ -11117,26 +11162,32 @@ def painel_contas_next() -> None:
         st.session_state.nx_pedidos_lancamento = pedidos
         leve = len(frame) > LIMITE_GRADE_IMAGEM
         mapa_pedido = mapa_aberto_pedidos(pedidos)
+        altura_card = 0
         if tipo == "receber":
             os_next, os_oficina, os_top = rotulos_os_pedido(pedidos)
             st.session_state.nx_os_next_lancamento = os_next
             st.session_state.nx_os_oficina_lancamento = os_oficina
             st.session_state.nx_os_top_lancamento = os_top
             mapa_oficina = mapa_aberto_os_oficina(os_oficina)
+            grupos_pedido = [_linhas_numero(pedido, mapa_pedido, "PV") for pedido in pedidos]
+            grupos_os = [
+                _linhas_os(proximo, oficina, topo, mapa_oficina)
+                for proximo, oficina, topo in zip(os_next, os_oficina, os_top, strict=True)
+            ]
+            maior = max((len(grupo) for grupo in grupos_pedido + grupos_os if grupo), default=1)
+            altura_card = _altura_caixa(maior)
+            pedidos_tela = _cartoes(grupos_pedido, 148, altura_card)
+            os_tela = _cartoes(grupos_os, 176, altura_card)
+            leve = False
         else:
             os_next = []
             os_oficina = [""] * len(quitado_flag)
             os_top = []
             mapa_oficina = {}
-        if leve:
-            pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
-        else:
-            pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
-        if tipo == "receber" and not leve:
-            os_tela = cards_os(os_next, os_oficina, os_top, mapa_oficina)
-        elif tipo == "receber":
-            os_tela = celulas_os(os_next, os_oficina, os_top, mapa_oficina)
-        else:
+            if leve:
+                pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
+            else:
+                pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
             os_tela = []
         if tipo == "receber":
             totais_divida = [
@@ -11188,6 +11239,12 @@ def painel_contas_next() -> None:
         if tipo == "receber":
             grade["O.S."] = os_tela
         grade["Valor total da dívida"] = totais_divida
+        if tipo == "receber":
+            marcados = {int(valor) for valor in (st.session_state.get("nx_lote_marcados") or [])}
+            grade["Selecionar"] = [
+                None if flag else ("Selecionado" if int(conta_id) in marcados else "Selecionar")
+                for flag, conta_id in zip(quitado_flag, frame["id"].tolist(), strict=True)
+            ]
         grade["Documento"] = ["Ver documento" if flag else "Baixar" for flag in quitado_flag]
         if tipo == "pagar" and usuario_admin():
             rotulos_excluir = [None if flag else "Excluir" for flag in quitado_flag]
@@ -11202,7 +11259,8 @@ def painel_contas_next() -> None:
             "Data pagto. é a data em que o documento foi pago. "
             "Baixar abre juros, multa e o pagamento. Ver documento abre a ficha do que já foi baixado."
             + (
-                " Para quitar várias contas, marque as linhas em aberto e use Baixar selecionados. "
+                " Selecionar aparece só na conta em aberto. "
+                "Baixar selecionados abre a conferência da data e do valor, e a baixa só grava ao confirmar. "
                 "Pedido abre o pedido. O.S. reúne Os Top, Os Int. e Os Nex."
                 if tipo == "receber"
                 else ""
@@ -11213,7 +11271,7 @@ def painel_contas_next() -> None:
             tabela = pintar_dias_vencidos(
                 tabela,
                 "Dias vencidos",
-                {"Pedido", "O.S.", "Valor total da dívida", "Documento", "Excluir"},
+                {"Pedido", "O.S.", "Valor total da dívida", "Documento", "Excluir", "Selecionar"},
                 VERMELHO,
             )
         chave_grade = f"nx_grade_lancamento_{tipo}"
@@ -11249,6 +11307,13 @@ def painel_contas_next() -> None:
                         "Nome em cima e código embaixo. Clique para abrir a O.S.",
                     )
                 ),
+                "Selecionar": st.column_config.ButtonColumn(
+                    "Selecionar",
+                    width=118,
+                    help="Marca esta conta em aberto para a baixa em lote.",
+                    on_click=click_selecionar_lote,
+                    key="nx_click_selecionar",
+                ),
                 "Valor total da dívida": st.column_config.NumberColumn(
                     "Valor total da dívida",
                     format="R$ %.2f",
@@ -11273,7 +11338,11 @@ def painel_contas_next() -> None:
         }
         if tipo != "receber":
             config_grade.pop("O.S.", None)
-        altura_grade = 36 if leve else ALTURA_LINHA_ROTULO
+            config_grade.pop("Selecionar", None)
+        if tipo == "receber" and altura_card:
+            altura_grade = altura_card + 6
+        else:
+            altura_grade = 36 if leve else ALTURA_LINHA_ROTULO
         if tipo == "pagar":
             config_grade["Histórico Lançamento"] = st.column_config.TextColumn(
                 "Histórico Lançamento",
@@ -11299,10 +11368,7 @@ def painel_contas_next() -> None:
             "column_config": config_grade,
             "alt": "Lançamentos a pagar e receber",
         }
-        if tipo == "receber":
-            opcoes_grade["on_select"] = "rerun"
-            opcoes_grade["selection_mode"] = "multi-row" if leve else ["multi-row", "single-cell"]
-        elif not leve:
+        if tipo == "receber" or not leve:
             opcoes_grade["on_select"] = "rerun"
             opcoes_grade["selection_mode"] = "single-cell"
         if leve and len(frame) > 1000:
@@ -11318,7 +11384,7 @@ def painel_contas_next() -> None:
                 width="stretch",
                 key="nx_btn_baixa_lote",
                 on_click=_abrir_lote_receber,
-                help="Quita as contas em aberto marcadas na primeira coluna.",
+                help="Abre a conferência das contas marcadas. A baixa só grava depois da confirmação.",
             )
         mostrar_planilha(tabela, **opcoes_grade)
         if clique_rotulo:
