@@ -7861,7 +7861,8 @@ def _pausar_listas_financeiras() -> bool:
     return bool(
         st.session_state.get("next_baixa_id")
         or st.session_state.get("nx_excluir_id")
-        or st.session_state.get("nx_baixa_docs")
+        or         st.session_state.get("nx_baixa_docs")
+        or st.session_state.get("nx_baixa_lote")
         or st.session_state.get("fin_baixa_id")
         or st.session_state.get("nx_os_da_conta")
         or st.session_state.get("nx_pedido_da_conta")
@@ -8838,6 +8839,184 @@ def click_lancamento_grade() -> None:
 
 def fechar_baixa_documentos() -> None:
     st.session_state.nx_baixa_docs = None
+
+
+def _abrir_lote_receber() -> None:
+    estado = st.session_state.get("nx_grade_lancamento_receber") or {}
+    try:
+        linhas = list(estado["selection"]["rows"])
+    except (KeyError, TypeError, AttributeError):
+        linhas = []
+    ids = list(st.session_state.get("nx_ids_lancamento") or [])
+    modos = list(st.session_state.get("nx_modo_lancamento") or [])
+    escolhidos: list[int] = []
+    ja_quitados = 0
+    for indice in linhas:
+        if not isinstance(indice, int) or not 0 <= indice < len(ids):
+            continue
+        if indice < len(modos) and modos[indice] == "ver":
+            ja_quitados += 1
+            continue
+        conta_id = int(ids[indice])
+        if conta_id not in escolhidos:
+            escolhidos.append(conta_id)
+    if not escolhidos:
+        st.session_state.nx_lote_aviso = (
+            "Selecione ao menos uma conta em aberto. Conta já quitada abre em Ver documento."
+            if ja_quitados
+            else "Marque as contas em aberto na primeira coluna da lista."
+        )
+        return
+    st.session_state.nx_lote_aviso = None
+    st.session_state.nx_lote_ignorados = ja_quitados
+    st.session_state.nx_baixa_lote = escolhidos
+    st.session_state.nx_lote_quando = date.today()
+    st.session_state.nx_lote_encargos = False
+    st.session_state.nx_baixa_docs = None
+    st.session_state.next_baixa_id = None
+    _limpar_selecao_grades()
+
+
+def fechar_baixa_lote() -> None:
+    st.session_state.nx_baixa_lote = None
+    st.session_state.nx_lote_ignorados = 0
+    st.session_state.pop("nx_lote_quando", None)
+    st.session_state.pop("nx_lote_encargos", None)
+
+
+def _contas_do_lote(ids: list[int]) -> pd.DataFrame:
+    if not ids:
+        return pd.DataFrame()
+    marcas = ", ".join("?" for _ in ids)
+    return query(
+        f"""
+        SELECT id, codigo, nome, vencimento, quitado,
+               COALESCE(valor_liquido, 0) AS valor,
+               COALESCE(valor_pago, 0) AS valor_pago,
+               data_pagamento AS dt_pagamento,
+               obs_conta, tipo
+        FROM next_lancamento
+        WHERE tipo = 'receber' AND id IN ({marcas})
+        ORDER BY vencimento NULLS LAST, codigo
+        """,
+        tuple(int(valor) for valor in ids),
+    )
+
+
+def _salvar_lote_receber(ids: list[int]) -> None:
+    quando = data_iso(st.session_state.get("nx_lote_quando"))
+    if quando is None:
+        st.error("Informe a data do pagamento.")
+        return
+    encargos = bool(st.session_state.get("nx_lote_encargos"))
+    contas = _contas_do_lote(ids)
+    if contas.empty:
+        st.error("Essas contas não estão mais em contas a receber.")
+        return
+    feitos = 0
+    for linha in contas.to_dict("records"):
+        if str(linha.get("quitado") or "").strip().casefold() == "sim":
+            continue
+        saldo = round(max(0.0, valor_banco(linha["valor"]) - valor_banco(linha["valor_pago"])), 2)
+        dias = dias_em_atraso(linha["vencimento"], "Nao", quando)
+        juros, multa = encargos_legais(saldo, dias) if encargos else (0.0, 0.0)
+        pago_desta = round(saldo + juros + multa, 2)
+        pago_total = round(valor_banco(linha["valor_pago"]) + pago_desta, 2)
+        obs = obs_com_novo_pagamento(
+            sem_cruzamento(texto_banco(linha.get("obs_conta"))),
+            ja_pago=valor_banco(linha["valor_pago"]),
+            data_anterior=data_iso(linha.get("dt_pagamento")),
+            pago_desta=pago_desta,
+            data_nova=quando,
+            quitar=True,
+            reabrir=False,
+        )
+        gravar_next_baixa(
+            int(linha["id"]),
+            pago=pago_total,
+            juros=juros,
+            multa=multa,
+            quando=quando,
+            obs=obs,
+            quitar=True,
+        )
+        feitos += 1
+    if feitos <= 0:
+        st.error("Nenhuma conta em aberto para baixar.")
+        return
+    st.session_state.next_baixa_aviso = feitos
+    st.session_state.next_baixa_aviso_texto = (
+        f"Baixa de {inteiro(feitos)} documento(s) registrada em {data_br(quando)}."
+    )
+    fechar_baixa_lote()
+    st.cache_data.clear()
+    st.rerun()
+
+
+@st.dialog("Baixa dos selecionados", width="large", on_dismiss=fechar_baixa_lote)
+def dialogo_baixa_lote() -> None:
+    ids = [int(valor) for valor in (st.session_state.get("nx_baixa_lote") or [])]
+    if not ids:
+        return
+    contas = _contas_do_lote(ids)
+    if contas.empty:
+        st.warning("Essas contas não estão mais em contas a receber.")
+        return
+    abertas = contas[contas["quitado"].map(lambda valor: str(valor or "").strip().casefold() != "sim")]
+    if abertas.empty:
+        st.info("Os documentos selecionados já estão quitados.")
+        return
+    quando = data_iso(st.session_state.get("nx_lote_quando")) or date.today()
+    encargos = bool(st.session_state.get("nx_lote_encargos"))
+    saldos = []
+    juros_lista = []
+    multas = []
+    for linha in abertas.itertuples(index=False):
+        saldo = round(max(0.0, valor_banco(linha.valor) - valor_banco(linha.valor_pago)), 2)
+        dias = dias_em_atraso(linha.vencimento, "Nao", quando)
+        juros, multa = encargos_legais(saldo, dias) if encargos else (0.0, 0.0)
+        saldos.append(saldo)
+        juros_lista.append(juros)
+        multas.append(multa)
+    total = round(sum(saldos) + sum(juros_lista) + sum(multas), 2)
+    ignorados = int(st.session_state.get("nx_lote_ignorados") or 0)
+    st.caption(
+        f"{inteiro(len(abertas))} documento(s) em aberto. "
+        f"O pagamento quita o saldo de cada um em {data_br(quando)}."
+        + (f" {inteiro(ignorados)} já quitado(s) ficou de fora." if ignorados else "")
+    )
+    data_col, encargos_col = st.columns([1, 1.4], vertical_alignment="bottom")
+    data_col.date_input("Data do pagamento", format="DD/MM/YYYY", key="nx_lote_quando")
+    encargos_col.checkbox(
+        "Aplicar juros e multa previstos em lei",
+        key="nx_lote_encargos",
+        help="Multa de 2% e juros de 1% ao mês, proporcionais aos dias até a data do pagamento.",
+    )
+    visivel = pd.DataFrame(
+        {
+            "Código": abertas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Cliente": abertas["nome"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Vencimento": abertas["vencimento"].map(lambda valor: data_br(valor) or "—"),
+            "Saldo": saldos,
+            "Juros": juros_lista,
+            "Multa": multas,
+        }
+    )
+    st.dataframe(
+        visivel,
+        width="stretch",
+        hide_index=True,
+        height=min(420, 48 + 36 * len(visivel)),
+        column_config={
+            "Saldo": st.column_config.NumberColumn("Saldo", format="R$ %.2f"),
+            "Juros": st.column_config.NumberColumn("Juros", format="R$ %.2f"),
+            "Multa": st.column_config.NumberColumn("Multa", format="R$ %.2f"),
+        },
+        alt="Documentos selecionados para baixa",
+    )
+    st.metric("Total desta baixa", brl(total))
+    if st.button("Confirmar baixa", type="primary", width="stretch", key="nx_confirmar_lote"):
+        _salvar_lote_receber(ids)
 
 
 def _abrir_baixa_escolhida(origem: str, conta_id: int, quitado: bool) -> None:
@@ -10437,6 +10616,8 @@ def _dialogos_contas() -> None:
         dialogo_baixa_next()
     elif st.session_state.get("nx_baixa_docs"):
         dialogo_baixa_documentos()
+    elif st.session_state.get("nx_baixa_lote"):
+        dialogo_baixa_lote()
     elif st.session_state.get("nx_os_da_conta") and st.session_state.get("cruz_doc_id"):
         dialogo_documento_cruz()
     elif st.session_state.get("nx_pedido_da_conta") and st.session_state.get("cruz_doc_id"):
@@ -11000,7 +11181,7 @@ def painel_contas_next() -> None:
             "Nome/Razão Social": frame["nome"].map(lambda valor: texto_limpo(valor) or "—"),
             "Histórico Lançamento": frame["historico"].map(lambda valor: texto_limpo(valor) or "—"),
             "Observação": frame["obs_conta"].map(texto_banco),
-            "Data pagto.": frame["data_pagamento"].map(data_br),
+            "Data pagto.": frame["data_pagamento"].map(lambda valor: data_br(valor) or "—"),
             "Valor da Baixa": pago.where(pago > 0, baixa_planilha),
             "Pedido": pedidos_tela,
         }
@@ -11018,9 +11199,11 @@ def painel_contas_next() -> None:
             "Valor da Baixa é o valor pago neste painel. "
             "Valor total da dívida é o pedido em aberto mais a O.S. em aberto. "
             "Se o documento já reúne os dois, a O.S. não entra outra vez. "
+            "Data pagto. é a data em que o documento foi pago. "
             "Baixar abre juros, multa e o pagamento. Ver documento abre a ficha do que já foi baixado."
             + (
-                " Pedido abre o pedido. O.S. reúne Os Top, Os Int. e Os Nex."
+                " Para quitar várias contas, marque as linhas em aberto e use Baixar selecionados. "
+                "Pedido abre o pedido. O.S. reúne Os Top, Os Int. e Os Nex."
                 if tipo == "receber"
                 else ""
             )
@@ -11047,7 +11230,7 @@ def painel_contas_next() -> None:
                     width=220,
                     help="Texto de dscobservacoes, como está no lançamento.",
                 ),
-                "Data pagto.": st.column_config.TextColumn("Data pagto.", width=78),
+                "Data pagto.": st.column_config.TextColumn("Data pagto.", width=108),
                 "Valor da Baixa": st.column_config.NumberColumn("Valor da Baixa", format="R$ %.2f", width=82),
                 "Pedido": coluna_numero(
                     leve,
@@ -11116,11 +11299,27 @@ def painel_contas_next() -> None:
             "column_config": config_grade,
             "alt": "Lançamentos a pagar e receber",
         }
-        if not leve:
+        if tipo == "receber":
+            opcoes_grade["on_select"] = "rerun"
+            opcoes_grade["selection_mode"] = "multi-row" if leve else ["multi-row", "single-cell"]
+        elif not leve:
             opcoes_grade["on_select"] = "rerun"
             opcoes_grade["selection_mode"] = "single-cell"
-        elif len(frame) > 1000:
+        if leve and len(frame) > 1000:
             opcoes_grade["lazy"] = True
+        if tipo == "receber":
+            aviso_lote = st.session_state.pop("nx_lote_aviso", None)
+            if aviso_lote:
+                st.warning(aviso_lote)
+            _, acao_lote = st.columns([3.4, 1.2])
+            acao_lote.button(
+                "Baixar selecionados",
+                type="primary",
+                width="stretch",
+                key="nx_btn_baixa_lote",
+                on_click=_abrir_lote_receber,
+                help="Quita as contas em aberto marcadas na primeira coluna.",
+            )
         mostrar_planilha(tabela, **opcoes_grade)
         if clique_rotulo:
             _despachar_clique_grade(
