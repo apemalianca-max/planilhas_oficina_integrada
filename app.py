@@ -2110,24 +2110,46 @@ def ancora_fin(nome: str) -> None:
 def limpar_pesquisa_fin() -> None:
     st.session_state.fin_termo = ""
     st.session_state.fin_termo_campo = ""
+    st.session_state.os_opcao = "Em aberto"
+    st.session_state.os_venc_de = None
+    st.session_state.os_venc_ate = None
+    st.session_state.os_baixa_de = None
+    st.session_state.os_baixa_ate = None
+    st.rerun()
 
 
 def pesquisa_financeiro() -> str:
+    opcoes = [rotulo for _chave, rotulo in _opcoes_lancamento("receber")]
+    st.session_state.setdefault("os_opcao", "Em aberto")
+    if st.session_state.get("os_opcao") not in opcoes:
+        st.session_state.os_opcao = "Em aberto"
+    for chave in ("os_venc_de", "os_venc_ate", "os_baixa_de", "os_baixa_ate"):
+        st.session_state.setdefault(chave, None)
     with st.form("pesquisa_fin", border=True):
-        campo, acao = st.columns([4, 1], vertical_alignment="bottom")
-        termo_digitado = campo.text_input(
-            "Pesquisar por placa, nome do cliente, OS, mecânico ou observação",
+        busca, status = st.columns([3.2, 1.3], vertical_alignment="bottom")
+        termo_digitado = busca.text_input(
+            "Buscar",
             key="fin_termo_campo",
-            placeholder="Placa, nome do cliente, OS, mecânico ou observação",
+            placeholder="Cliente, placa, O.S., pedido, mecânico, observação ou valor. Pode combinar.",
             persist_state="session",
         )
-        pesquisou = acao.form_submit_button("Pesquisar", type="primary", width="stretch")
+        status.selectbox("Status", opcoes, key="os_opcao")
+        venc_de, venc_ate, baixa_de, baixa_ate, pesquisar, limpar = st.columns(
+            [1, 1, 1, 1, 0.7, 0.7], vertical_alignment="bottom"
+        )
+        venc_de.date_input("Vencimento de", format="DD/MM/YYYY", key="os_venc_de")
+        venc_ate.date_input("Vencimento até", format="DD/MM/YYYY", key="os_venc_ate")
+        baixa_de.date_input("Baixa de", format="DD/MM/YYYY", key="os_baixa_de")
+        baixa_ate.date_input("Baixa até", format="DD/MM/YYYY", key="os_baixa_ate")
+        pesquisou = pesquisar.form_submit_button("Pesquisar", type="primary", width="stretch")
+        limpar.form_submit_button("Limpar", width="stretch", on_click=limpar_pesquisa_fin)
     if pesquisou:
-        st.session_state.fin_termo = termo_digitado.strip()
-    termo = st.session_state.get("fin_termo", "").strip()
-    if termo:
-        st.caption(f"Pesquisa ativa: {termo}")
-        st.button("Limpar pesquisa", key="limpar_pesquisa_fin", on_click=limpar_pesquisa_fin)
+        st.session_state.fin_termo = str(termo_digitado or "").strip()
+    termo = str(st.session_state.get("fin_termo") or "").strip()
+    st.caption(
+        "Combine cliente, placa, número da O.S., do pedido, mecânico, observação e valor da dívida. "
+        "Também combina com vencimento, baixa e status."
+    )
     return termo
 
 
@@ -3523,40 +3545,438 @@ def _celula_dias(dias: int | None) -> None:
     )
 
 
+def _pedidos_das_os(numeros: list[str]) -> dict[str, str]:
+    chaves = []
+    for item in numeros:
+        numero = numero_os(item)
+        if numero is None:
+            continue
+        chave = str(numero)
+        if chave not in chaves:
+            chaves.append(chave)
+    if not chaves:
+        return {}
+    marcas = ", ".join("?" for _ in chaves)
+    frame = query(
+        f"""
+        SELECT ltrim(COALESCE(os_oficina, ''), '0') AS os,
+               ltrim(COALESCE(codvenda, ''), '0') AS pedido
+        FROM next_pedido_detalhe
+        WHERE ltrim(COALESCE(os_oficina, ''), '0') IN ({marcas})
+          AND COALESCE(codvenda, '') <> ''
+        """,
+        tuple(chaves),
+    )
+    grupos: dict[str, list[str]] = {}
+    if frame.empty:
+        return {}
+    for os_numero, pedido in frame.itertuples(index=False):
+        chave_os = _chave_numero(os_numero)
+        chave_pedido = _chave_numero(pedido)
+        if not chave_os or not chave_pedido:
+            continue
+        atual = grupos.setdefault(chave_os, [])
+        if chave_pedido not in atual:
+            atual.append(chave_pedido)
+    return {
+        os_numero: ", ".join(sorted(pedidos, key=lambda item: int(item) if str(item).isdigit() else str(item)))
+        for os_numero, pedidos in grupos.items()
+    }
+
+
+def _indice_clique_os(click) -> int | None:
+    if click is None:
+        return None
+    try:
+        indice = click.row
+    except AttributeError:
+        indice = click["row"]
+    if isinstance(indice, int):
+        return indice
+    return None
+
+
+def _baixar_linha_os() -> None:
+    indice = _indice_clique_os(st.session_state.get("os_click_doc"))
+    ids = list(st.session_state.get("os_grade_ids") or [])
+    quitados = list(st.session_state.get("os_grade_quitados") or [])
+    if indice is None or not 0 <= indice < len(ids):
+        return
+    ver = bool(quitados[indice]) if indice < len(quitados) else False
+    st.session_state.os_baixa_lote = None
+    abrir_baixa(int(ids[indice]), False, ver)
+
+
+def _alternar_marca_os(indice: int) -> None:
+    ids = list(st.session_state.get("os_grade_ids") or [])
+    quitados = list(st.session_state.get("os_grade_quitados") or [])
+    if not isinstance(indice, int) or not 0 <= indice < len(ids):
+        return
+    if indice < len(quitados) and quitados[indice]:
+        return
+    _alternar_marca("os_lote_marcados", int(ids[indice]))
+
+
+def _abrir_os_da_grade(indice: int) -> None:
+    numeros = list(st.session_state.get("os_grade_numeros") or [])
+    if not 0 <= indice < len(numeros) or numeros[indice] is None:
+        return
+    abrir_os_da_conta(int(numeros[indice]), "abertas")
+    st.rerun()
+
+
+def _abrir_pedido_da_grade(indice: int) -> None:
+    pedidos = list(st.session_state.get("os_grade_pedidos") or [])
+    if not 0 <= indice < len(pedidos):
+        return
+    numeros = _numeros_vinculo(str(pedidos[indice] or ""))
+    if numeros:
+        abrir_documento_next("pedido", numeros[0])
+
+
+def _abrir_lote_os() -> None:
+    ids = list(st.session_state.get("os_grade_ids") or [])
+    quitados = list(st.session_state.get("os_grade_quitados") or [])
+    abertos = {
+        int(ids[indice])
+        for indice, flag in enumerate(quitados)
+        if not flag and indice < len(ids)
+    }
+    escolhidos: list[int] = []
+    for valor in st.session_state.get("os_lote_marcados") or []:
+        conta_id = int(valor)
+        if conta_id in abertos and conta_id not in escolhidos:
+            escolhidos.append(conta_id)
+    if not escolhidos:
+        st.session_state.os_lote_aviso = "Marque a conta em aberto. Conta quitada não entra na baixa em lote."
+        return
+    st.session_state.os_lote_aviso = None
+    st.session_state.os_baixa_lote = escolhidos
+    st.session_state.os_lote_quando = date.today()
+    st.session_state.os_lote_encargos = False
+    st.session_state.fin_baixa_id = None
+    _limpar_selecao_grades()
+
+
+def _fechar_lote_os() -> None:
+    st.session_state.os_baixa_lote = None
+    st.session_state.pop("os_lote_quando", None)
+    st.session_state.pop("os_lote_encargos", None)
+
+
+def _previa_lote_os(ids: list[int], quando: date, encargos: bool) -> list[dict]:
+    if not ids:
+        return []
+    marcas = ", ".join("?" for _ in ids)
+    frame = query(
+        f"""
+        SELECT id, os, nome, quitado, vencimento,
+               COALESCE(valor, 0) AS valor,
+               COALESCE(valor_pago, 0) AS valor_pago,
+               dt_pagamento, obs_conta
+        FROM oficina_financeiro
+        WHERE id IN ({marcas})
+        ORDER BY vencimento NULLS LAST, os, id
+        """,
+        tuple(int(valor) for valor in ids),
+    )
+    itens = []
+    for linha in frame.to_dict("records"):
+        if str(linha.get("quitado") or "").strip().casefold() == "sim":
+            continue
+        saldo = round(max(0.0, valor_banco(linha["valor"]) - valor_banco(linha["valor_pago"])), 2)
+        juros, multa = _encargos_do_saldo(saldo, linha["vencimento"], quando, encargos)
+        numero = numero_os(linha.get("os"))
+        itens.append(
+            {
+                "id": int(linha["id"]),
+                "codigo": f"O.S. {numero}" if numero is not None else "O.S.",
+                "cliente": texto_limpo(linha.get("nome")) or "—",
+                "vencimento": linha["vencimento"],
+                "valor_pago": linha["valor_pago"],
+                "obs_conta": linha.get("obs_conta"),
+                "dt_pagamento": linha.get("dt_pagamento"),
+                "saldo": saldo,
+                "juros": juros,
+                "multa": multa,
+            }
+        )
+    return itens
+
+
+def _salvar_lote_os() -> None:
+    ids = [int(valor) for valor in (st.session_state.get("os_baixa_lote") or [])]
+    quando = data_iso(st.session_state.get("os_lote_quando"))
+    if quando is None:
+        st.error("Informe a data do pagamento.")
+        return
+    encargos = bool(st.session_state.get("os_lote_encargos"))
+    itens = _previa_lote_os(ids, quando, encargos)
+    if not itens:
+        st.error("Nenhuma conta em aberto para baixar.")
+        return
+    for item in itens:
+        pago_desta = round(item["saldo"] + item["juros"] + item["multa"], 2)
+        pago_total = round(valor_banco(item["valor_pago"]) + pago_desta, 2)
+        obs = obs_com_novo_pagamento(
+            sem_cruzamento(texto_banco(item.get("obs_conta"))),
+            ja_pago=valor_banco(item["valor_pago"]),
+            data_anterior=data_iso(item.get("dt_pagamento")),
+            pago_desta=pago_desta,
+            data_nova=quando,
+            quitar=True,
+            reabrir=False,
+        )
+        gravar_conta_baixa(
+            int(item["id"]),
+            pago=pago_total,
+            juros=item["juros"],
+            multa=item["multa"],
+            quando=quando,
+            obs=obs,
+            quitar=True,
+        )
+    gravados = {int(item["id"]) for item in itens}
+    st.session_state.os_lote_marcados = [
+        int(valor)
+        for valor in (st.session_state.get("os_lote_marcados") or [])
+        if int(valor) not in gravados
+    ]
+    st.session_state.baixa_aviso = len(itens)
+    st.session_state.baixa_aviso_texto = (
+        f"Baixa de {inteiro(len(itens))} conta(s) da O.S. registrada em {data_br(quando)}."
+    )
+    _fechar_lote_os()
+    st.cache_data.clear()
+    st.rerun()
+
+
+@st.dialog("Baixa dos selecionados", width="large", on_dismiss=_fechar_lote_os)
+def dialogo_baixa_lote_os() -> None:
+    ids = [int(valor) for valor in (st.session_state.get("os_baixa_lote") or [])]
+    if not ids:
+        return
+    quando = data_iso(st.session_state.get("os_lote_quando")) or date.today()
+    encargos = bool(st.session_state.get("os_lote_encargos"))
+    itens = _previa_lote_os(ids, quando, encargos)
+    if not itens:
+        st.info("As contas marcadas já estão quitadas.")
+        return
+    total = round(sum(item["saldo"] + item["juros"] + item["multa"] for item in itens), 2)
+    st.caption(
+        f"{inteiro(len(itens))} conta(s) em aberto. "
+        f"O pagamento quita o saldo de cada uma em {data_br(quando)}."
+    )
+    data_col, encargos_col = st.columns([1, 1.4], vertical_alignment="bottom")
+    data_col.date_input("Data do pagamento", format="DD/MM/YYYY", key="os_lote_quando")
+    encargos_col.checkbox(
+        "Aplicar juros e multa previstos em lei",
+        key="os_lote_encargos",
+        help="Multa de 2% e juros de 1% ao mês, proporcionais aos dias até a data do pagamento.",
+    )
+    visivel = pd.DataFrame(
+        {
+            "Documento": [item["codigo"] for item in itens],
+            "Cliente": [item["cliente"] for item in itens],
+            "Vencimento": [data_br(item["vencimento"]) or "—" for item in itens],
+            "Saldo": [item["saldo"] for item in itens],
+            "Juros": [item["juros"] for item in itens],
+            "Multa": [item["multa"] for item in itens],
+        }
+    )
+    st.dataframe(
+        visivel,
+        width="stretch",
+        hide_index=True,
+        height=min(420, 48 + 36 * len(visivel)),
+        column_config={
+            "Saldo": st.column_config.NumberColumn("Saldo", format="R$ %.2f"),
+            "Juros": st.column_config.NumberColumn("Juros", format="R$ %.2f"),
+            "Multa": st.column_config.NumberColumn("Multa", format="R$ %.2f"),
+        },
+        alt="Contas da O.S. selecionadas para baixa",
+    )
+    st.metric("Total desta baixa", brl(total))
+    if st.button("Confirmar baixa", type="primary", width="stretch", key="os_confirmar_lote"):
+        _salvar_lote_os()
+
+
 def listar_contas_abertas(contas: pd.DataFrame) -> None:
-    cab = st.columns([1.05, 3.3, 1.35, 1.25, 1.45, 1.15], vertical_alignment="center")
-    for coluna, titulo in zip(cab, ("Nº OS", "Descrição", "Vencimento", "Dias vencidos", "Valor da dívida", ""), strict=True):
-        if titulo:
-            coluna.markdown(f"**{titulo}**")
-    for registro in contas.itertuples(index=False):
-        conta_id = int(registro.id)
-        numero = numero_os(registro.os)
-        dias = dias_em_atraso(registro.vencimento, registro.quitado)
-        divida = valor_divida_exibida(registro.valor, registro.valor_pago, getattr(registro, "juros", 0), getattr(registro, "multa", 0))
-        with st.container(border=True):
-            cols = st.columns([1.05, 3.3, 1.35, 1.25, 1.45, 1.15], vertical_alignment="center")
-            if numero is None:
-                cols[0].write("—")
-            else:
-                cols[0].button(
-                    str(numero),
-                    key=f"os_abertas_{conta_id}",
-                    on_click=abrir_os_da_conta,
-                    args=(numero, "abertas"),
-                )
-            cols[1].write(texto_limpo(registro.descricao) or "—")
-            cols[2].write(data_br(registro.vencimento) or "—")
-            with cols[3]:
-                _celula_dias(dias)
-            cols[4].write(brl(divida))
-            cols[5].button(
-                "Baixar",
-                type="primary",
-                key=f"baixar_{conta_id}",
-                on_click=abrir_baixa,
-                args=(conta_id, False),
-                width="stretch",
+    celula = _celula_da_grade("os_grade_fin")
+    if celula is not None:
+        linha, coluna = celula
+        if coluna == "Marcar":
+            _alternar_marca_os(linha)
+            st.rerun()
+        elif coluna == "O.S.":
+            _abrir_os_da_grade(linha)
+        elif coluna == "Pedido":
+            _abrir_pedido_da_grade(linha)
+    ids = [int(valor) for valor in contas["id"].tolist()]
+    numeros = [numero_os(valor) for valor in contas["os"].tolist()]
+    quitados = [
+        str(valor or "").strip().casefold() == "sim" for valor in contas["quitado"].tolist()
+    ]
+    mapa_pedidos = _pedidos_das_os(["" if numero is None else str(numero) for numero in numeros])
+    pedidos = [
+        mapa_pedidos.get(str(numero), "") if numero is not None else "" for numero in numeros
+    ]
+    st.session_state.os_grade_ids = ids
+    st.session_state.os_grade_numeros = numeros
+    st.session_state.os_grade_quitados = quitados
+    st.session_state.os_grade_pedidos = pedidos
+    mapa_pedido_aberto = mapa_aberto_pedidos(pedidos)
+    mapa_os = mapa_aberto_os_oficina(["" if numero is None else str(numero) for numero in numeros])
+    leve = len(contas) > LIMITE_GRADE_IMAGEM
+    grupos_os = [
+        _linhas_card_os("" if numero is None else str(numero), "Os Int.", mapa_os) for numero in numeros
+    ]
+    grupos_pedido = [
+        _linhas_numero(texto, mapa_pedido_aberto, "Pedido") if texto else [] for texto in pedidos
+    ]
+    linhas_card = max([1, *[len(grupo) for grupo in grupos_os], *[len(grupo) for grupo in grupos_pedido]])
+    altura = 36 if leve else _altura_caixa(linhas_card)
+    if leve:
+        coluna_os = ["" if numero is None else str(numero) for numero in numeros]
+        coluna_pedido = [texto or "—" for texto in pedidos]
+    else:
+        coluna_os = [_svg_rotulo("\n".join(grupo), 110, altura) if grupo else None for grupo in grupos_os]
+        coluna_pedido = [
+            _svg_rotulo("\n".join(grupo), 168, altura) if grupo else None for grupo in grupos_pedido
+        ]
+    marcados = {int(valor) for valor in (st.session_state.get("os_lote_marcados") or [])}
+    dias = [
+        dias_em_atraso(vencimento, quitado)
+        for vencimento, quitado in zip(contas["vencimento"], contas["quitado"], strict=True)
+    ]
+    dividas = [
+        valor_divida_exibida(
+            valor,
+            pago,
+            juros,
+            multa,
+        )
+        for valor, pago, juros, multa in zip(
+            contas["valor"],
+            contas["valor_pago"],
+            contas["juros"] if "juros" in contas.columns else [0] * len(contas),
+            contas["multa"] if "multa" in contas.columns else [0] * len(contas),
+            strict=True,
+        )
+    ]
+    grade = {
+        "O.S.": coluna_os,
+        "Pedido": coluna_pedido,
+        "Cliente": [texto_limpo(valor) or "—" for valor in contas["nome"].tolist()],
+        "Descrição": [texto_limpo(valor) or "—" for valor in contas["descricao"].tolist()],
+        "Vencimento": [data_br(valor) or "—" for valor in contas["vencimento"].tolist()],
+        "Dias vencidos": dias,
+        "Data pagto.": [data_br(valor) or "—" for valor in contas["dt_pagamento"].tolist()],
+        "Valor da baixa": [valor_banco(valor) for valor in contas["valor_pago"].tolist()],
+        "Valor da dívida": dividas,
+        "Observação": [texto_banco(valor) for valor in contas["obs_conta"].tolist()],
+        "Marcar": [
+            None if flag else _marcador(conta_id in marcados, altura)
+            for flag, conta_id in zip(quitados, ids, strict=True)
+        ],
+        "Documento": ["Ver documento" if flag else "Baixar" for flag in quitados],
+    }
+    visivel = pd.DataFrame(grade)
+    aviso = st.session_state.pop("os_lote_aviso", None)
+    if aviso:
+        st.warning(aviso)
+    _, acao = st.columns([3.4, 1.2])
+    acao.button(
+        "Baixar selecionados",
+        type="primary",
+        width="stretch",
+        key="os_btn_baixa_lote",
+        on_click=_abrir_lote_os,
+        help="Abre a conferência das contas marcadas. A baixa só grava depois da confirmação.",
+    )
+    st.caption(
+        "O cartão da O.S. abre a ordem. O cartão do pedido abre o pedido de peças e o valor ainda em aberto. "
+        "O marcador aparece só na conta em aberto. "
+        "Baixar selecionados abre a data e os juros antes de gravar. "
+        "Baixar abre o pagamento, os juros, a multa, a observação e a impressão. "
+        "Ver documento abre a ficha do que já foi baixado."
+    )
+    tabela = visivel
+    if not leve:
+        tabela = pintar_dias_vencidos(
+            tabela,
+            "Dias vencidos",
+            {"O.S.", "Pedido", "Documento", "Marcar"},
+            VERMELHO,
+        )
+    config = {
+        "O.S.": (
+            st.column_config.TextColumn("O.S.", width=90, help="Clique para abrir a ordem.")
+            if leve
+            else st.column_config.ImageColumn(
+                "O.S.",
+                width=118,
+                help="Clique para abrir a ordem.",
             )
+        ),
+        "Pedido": (
+            st.column_config.TextColumn("Pedido", width=140, help="Clique para abrir o pedido de peças.")
+            if leve
+            else st.column_config.ImageColumn(
+                "Pedido",
+                width=176,
+                help="Clique para abrir o pedido de peças e o valor ainda em aberto.",
+            )
+        ),
+        "Cliente": st.column_config.TextColumn("Cliente", width=160),
+        "Descrição": st.column_config.TextColumn("Descrição", width=220),
+        "Vencimento": st.column_config.TextColumn("Vencimento", width=110),
+        "Dias vencidos": st.column_config.NumberColumn("Dias vencidos", format="%d", width=90),
+        "Data pagto.": st.column_config.TextColumn("Data pagto.", width=108),
+        "Valor da baixa": st.column_config.NumberColumn("Valor da baixa", format="R$ %.2f", width=120),
+        "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width=130),
+        "Observação": st.column_config.TextColumn("Observação", width=220),
+        "Marcar": st.column_config.ImageColumn(
+            "Marcar",
+            width=70,
+            help="Marca esta conta em aberto para a baixa em lote.",
+        ),
+        "Documento": st.column_config.ButtonColumn(
+            "Documento",
+            type="primary",
+            width=130,
+            help="Abre a baixa da conta ou a ficha do que já foi baixado.",
+            on_click=_baixar_linha_os,
+            key="os_click_doc",
+        ),
+    }
+    mostrar_planilha(
+        tabela,
+        width="stretch",
+        hide_index=True,
+        height=420 if altura <= 160 else min(720, altura + 48),
+        row_height=altura + 6,
+        column_config=config,
+        on_select="rerun",
+        selection_mode="single-cell",
+        key="os_grade_fin",
+        alt="Contas do financeiro da O.S.",
+    )
+    exportar = visivel.drop(columns=["Marcar", "Documento"])
+    if not leve:
+        exportar = exportar.assign(
+            **{
+                "O.S.": ["" if numero is None else str(numero) for numero in numeros],
+                "Pedido": [texto or "" for texto in pedidos],
+            }
+        )
+    st.download_button(
+        "Excel",
+        data=exportar.to_csv(index=False).encode("utf-8-sig"),
+        file_name="financeiro_os.csv",
+        mime="text/csv",
+        key="download_fin_os_lista",
+    )
 
 
 def listar_baixas_recentes(contas: pd.DataFrame) -> None:
@@ -3634,6 +4054,112 @@ def editor_baixas(contas: pd.DataFrame, origem: str, chave: str, legenda: str) -
         st.rerun()
 
 
+def _data_filtro_os(valor) -> str:
+    if valor is None:
+        return ""
+    if hasattr(valor, "isoformat"):
+        return valor.isoformat()
+    return str(valor)[:10]
+
+
+def _sql_opcao_oficina(rotulo: str, params: list) -> str:
+    codigo = "aberto"
+    for chave, nome in _opcoes_lancamento("receber"):
+        if nome == rotulo:
+            codigo = chave
+            break
+    hoje = date.today().isoformat()
+    aberto = " AND lower(IFNULL(quitado, '')) <> 'sim'"
+    quitada = " AND lower(IFNULL(quitado, '')) = 'sim'"
+    venc = "substr(IFNULL(vencimento, ''), 1, 10)"
+    pag = "substr(IFNULL(dt_pagamento, ''), 1, 10)"
+    if codigo == "todos":
+        return ""
+    if codigo == "aberto":
+        return aberto
+    if codigo == "vencidas":
+        params.append(hoje)
+        return f" AND {venc} <> '' AND {venc} < ?" + aberto
+    if codigo.startswith("ate"):
+        dias = int(codigo.removeprefix("ate"))
+        params.append(hoje)
+        params.append((date.today() + timedelta(days=dias)).isoformat())
+        return f" AND {venc} >= ? AND {venc} <= ?" + aberto
+    if codigo == "vencer":
+        params.append(hoje)
+        return f" AND {venc} > ?" + aberto
+    if codigo == "vencer_dia":
+        params.append(hoje)
+        return f" AND {venc} = ?" + aberto
+    if codigo == "efetivadas":
+        return quitada
+    if codigo == "efetivadas_dia":
+        params.append(hoje)
+        return quitada + f" AND {pag} = ?"
+    return aberto
+
+
+def _clausula_lista_os(termo: str, params: list) -> str:
+    termos = termos_busca(termo)
+    if not termos:
+        return ""
+    partes = []
+    for campo in ("os", "nome", "descricao", "obs_conta", "documento"):
+        for item in termos:
+            partes.append(comparar_busca(campo))
+            params.append(like(item))
+    existe = []
+    for campo in ("o.id_os", "o.nome_cliente", "o.placa", "o.placa_veiculo", "o.mecanico", "o.obs"):
+        for item in termos:
+            existe.append(comparar_busca(campo))
+            params.append(like(item))
+    partes.append(
+        "EXISTS (SELECT 1 FROM oficina_os o WHERE o.id_os = oficina_financeiro.os AND ("
+        + " OR ".join(existe)
+        + "))"
+    )
+    pedidos = []
+    for item in termos:
+        valor = _valor_busca(item)
+        if valor is not None:
+            partes.append("ABS(ROUND(COALESCE(valor, 0) - COALESCE(valor_pago, 0), 2) - ?) < 0.005")
+            params.append(valor)
+            partes.append("ABS(COALESCE(valor, 0) - ?) < 0.005")
+            params.append(valor)
+        if item.isdigit():
+            pedidos.append(str(int(item)))
+    if pedidos:
+        marcas = ", ".join("?" for _ in pedidos)
+        partes.append(
+            "EXISTS (SELECT 1 FROM next_pedido_detalhe d "
+            "WHERE ltrim(CAST(oficina_financeiro.os AS text), '0') = ltrim(COALESCE(d.os_oficina, ''), '0') "
+            f"AND ltrim(COALESCE(d.codvenda, ''), '0') IN ({marcas}))"
+        )
+        params.extend(pedidos)
+    return " AND (" + " OR ".join(partes) + ")"
+
+
+def _where_lista_os(params: list) -> str:
+    termo = str(st.session_state.get("fin_termo") or "").strip()
+    status = st.session_state.get("os_opcao") or "Em aberto"
+    sql = "WHERE tipo = 'Receita'"
+    sql += _sql_opcao_oficina(status, params)
+    for chave, coluna in (
+        ("os_venc_de", "vencimento"),
+        ("os_venc_ate", "vencimento"),
+        ("os_baixa_de", "dt_pagamento"),
+        ("os_baixa_ate", "dt_pagamento"),
+    ):
+        valor = st.session_state.get(chave)
+        if valor is None:
+            continue
+        operador = ">=" if chave.endswith("_de") else "<="
+        sql += f" AND substr(IFNULL({coluna}, ''), 1, 10) {operador} ?"
+        params.append(_data_filtro_os(valor))
+    sql += _clausula_lista_os(termo, params)
+    return sql
+
+
 def aba_financeiro() -> None:
     rolar = st.session_state.pop("fin_rolar", None)
     termo = pesquisa_financeiro()
@@ -3641,10 +4167,10 @@ def aba_financeiro() -> None:
     cols_encargos = (
         ", COALESCE(juros, 0) AS juros, COALESCE(multa, 0) AS multa" if tem_encargos else ""
     )
-    params_abertas: list = []
-    filtro_aberto = clausula_pesquisa_oficina(termo, params_abertas)
+    params_texto: list = []
+    filtro_texto = _clausula_lista_os(termo, params_texto)
     limite_recente = (date.today() - timedelta(days=DIAS_EDICAO_BAIXA)).isoformat()
-    params_recentes = [limite_recente, *params_abertas]
+    params_recentes = [limite_recente, *params_texto]
     recentes = query(
         f"""
         SELECT id, os, nome, quitado, vencimento, valor, valor_pago,
@@ -3654,12 +4180,17 @@ def aba_financeiro() -> None:
         WHERE tipo = 'Receita'
           AND lower(IFNULL(quitado, '')) = 'sim'
           AND substr(IFNULL(dt_pagamento, ''), 1, 10) >= ?
-          {filtro_aberto}
+          {filtro_texto}
         ORDER BY dt_pagamento DESC, id DESC
         """,
         tuple(params_recentes),
     )
     mostrar_lembrete_baixa()
+    params_lista: list = []
+    where_lista = _where_lista_os(params_lista)
+    total_lista = int(
+        scalar(f"SELECT COUNT(*) FROM oficina_financeiro {where_lista}", tuple(params_lista)) or 0
+    )
     abertas = query(
         f"""
         SELECT id, os, nome, quitado, vencimento, valor, valor_pago,
@@ -3667,46 +4198,57 @@ def aba_financeiro() -> None:
                dt_pagamento, obs_conta, forma_pagamento, parcela, descricao
                {cols_encargos}
         FROM oficina_financeiro
-        WHERE {ABERTO_SQL}{filtro_aberto}
-        ORDER BY CASE WHEN vencimento IS NULL OR TRIM(vencimento) = '' THEN 1 ELSE 0 END,
+        {where_lista}
+        ORDER BY CASE WHEN lower(IFNULL(quitado, '')) = 'sim' THEN 1 ELSE 0 END,
+                 CASE WHEN vencimento IS NULL OR TRIM(vencimento) = '' THEN 1 ELSE 0 END,
                  vencimento ASC,
                  os ASC,
                  id ASC
+        LIMIT ?
         """,
-        tuple(params_abertas),
+        tuple([*params_lista, 400]),
     )
     ancora_fin("abertas")
-    st.subheader("Contas em aberto")
+    status_lista = st.session_state.get("os_opcao") or "Em aberto"
+    st.subheader("Contas em aberto" if status_lista == "Em aberto" else f"Contas · {status_lista}")
     aviso = st.session_state.pop("baixa_aviso", None)
     aviso_texto = st.session_state.pop("baixa_aviso_texto", None)
     if aviso:
         st.success(aviso_texto or f"{inteiro(aviso)} conta(s) atualizada(s).")
     elif aviso == 0:
         st.info("Nenhuma alteração para salvar.")
+    pendentes = 0
     total_aberto = 0.0
+    vencidas = 0
     if not abertas.empty:
-        total_aberto = round(
-            sum(
-                valor_divida_exibida(
-                    registro.valor,
-                    registro.valor_pago,
-                    getattr(registro, "juros", 0),
-                    getattr(registro, "multa", 0),
-                )
-                for registro in abertas.itertuples(index=False)
-            ),
-            2,
-        )
-    c1, c2 = st.columns(2)
-    c1.metric("Contas pendentes", inteiro(len(abertas)))
-    c2.metric("Total em aberto", brl(total_aberto))
-    if abertas.empty:
-        st.info("Nenhuma conta de receita em aberto.")
-    else:
+        for registro in abertas.itertuples(index=False):
+            if str(getattr(registro, "quitado", "") or "").strip().casefold() == "sim":
+                continue
+            pendentes += 1
+            divida = valor_divida_exibida(
+                registro.valor,
+                registro.valor_pago,
+                getattr(registro, "juros", 0),
+                getattr(registro, "multa", 0),
+            )
+            total_aberto += divida
+            if dias_em_atraso(registro.vencimento, registro.quitado):
+                vencidas += 1
+        total_aberto = round(total_aberto, 2)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Contas na lista", inteiro(len(abertas)))
+    c2.metric("Em aberto", f"{inteiro(pendentes)} · {brl(total_aberto)}")
+    c3.metric("Vencidas", inteiro(vencidas))
+    if total_lista > len(abertas):
         st.caption(
-            "A descrição fica na segunda coluna. Dias vencidos aparecem em negrito. "
-            "Baixar abre a conta no centro da tela para o pagamento, juros, multa, obs e impressão."
+            f"Mostrando {inteiro(len(abertas))} de {inteiro(total_lista)} contas. Refine a pesquisa para ver as demais."
         )
+    if abertas.empty:
+        if status_lista == "Em aberto" and not str(termo or "").strip():
+            st.info("Nenhuma conta de receita em aberto.")
+        else:
+            st.info("Nenhuma conta encontrada com esses filtros.")
+    else:
         listar_contas_abertas(abertas)
 
     ancora_fin("recentes")
@@ -3791,7 +4333,9 @@ def aba_financeiro() -> None:
     m2.metric("Valor filtrado", brl(totais.iat[0, 1]))
     m3.metric("Saldo em aberto", brl(totais.iat[0, 3]))
     tabela_contas(frame, "todas", "fin_click_todas")
-    if mostrar_dialogo_baixa():
+    if st.session_state.get("os_baixa_lote"):
+        dialogo_baixa_lote_os()
+    elif mostrar_dialogo_baixa():
         pass
     elif st.session_state.get("fin_os_perguntar") and st.session_state.get("fin_origem") != "ordens":
         dialogo_os()
@@ -7935,6 +8479,7 @@ _CHAVES_GRADE = (
     "nx_grade_lancamento_pagar",
     "nx_ids_vencidas_grade",
     "nx_ids_avencer_grade",
+    "os_grade_fin",
 )
 
 
