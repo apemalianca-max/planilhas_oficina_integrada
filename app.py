@@ -327,6 +327,436 @@ def numero_exato_busca(texto: str) -> str:
     return ""
 
 
+def numeros_de_nota(texto: str) -> list[str]:
+    vistos: list[str] = []
+    for pedaco in re.findall(r"\d{3,}", texto or ""):
+        numero = str(int(pedaco))
+        if numero != "0" and numero not in vistos:
+            vistos.append(numero)
+        if len(vistos) >= 4:
+            break
+    return vistos
+
+
+def _expr_nota(expressao: str) -> str:
+    return (
+        "NULLIF(ltrim(regexp_replace(COALESCE(CAST("
+        + expressao
+        + " AS TEXT), ''), '[^0-9]', '', 'g'), '0'), '')"
+    )
+
+
+def _sql_notas_os_oficina(coluna_os: str) -> tuple[str, int]:
+    nota_d = _expr_nota("dnf.nota_fiscal")
+    nota_v = _expr_nota("vnf.nota")
+    return (
+        "("
+        "EXISTS (SELECT 1 FROM oficina_nfse nfs "
+        "WHERE lower(COALESCE(nfs.ref_nf, '')) = 'os' AND nfs.numero_nf > 0 "
+        f"AND ltrim(CAST(nfs.ref_id AS TEXT), '0') = ltrim(CAST({coluna_os} AS TEXT), '0') "
+        "AND ltrim(CAST(nfs.numero_nf AS TEXT), '0') = ?) "
+        "OR EXISTS (SELECT 1 FROM next_pedido_detalhe dnf "
+        "LEFT JOIN next_venda_item vnf "
+        "ON ltrim(COALESCE(vnf.codvenda, ''), '0') = ltrim(COALESCE(dnf.codvenda, ''), '0') "
+        f"WHERE ltrim(COALESCE(dnf.os_oficina, ''), '0') = ltrim(CAST({coluna_os} AS TEXT), '0') "
+        f"AND ({nota_d} = ? OR {nota_v} = ?))"
+        ")",
+        3,
+    )
+
+
+def _sql_notas_os_next(coluna: str) -> tuple[str, int]:
+    nota_d = _expr_nota("dnf.nota_fiscal")
+    nota_v = _expr_nota("vnf.nota")
+    nota_s = _expr_nota("snf.nota")
+    return (
+        "("
+        "EXISTS (SELECT 1 FROM next_pedido_detalhe dnf "
+        "LEFT JOIN next_venda_item vnf "
+        "ON ltrim(COALESCE(vnf.codvenda, ''), '0') = ltrim(COALESCE(dnf.codvenda, ''), '0') "
+        f"WHERE ltrim(COALESCE(dnf.codos, ''), '0') = ltrim(CAST({coluna} AS TEXT), '0') "
+        f"AND ({nota_d} = ? OR {nota_v} = ?)) "
+        "OR EXISTS (SELECT 1 FROM next_nf_saida snf "
+        "JOIN next_pedido_detalhe dnf "
+        "ON ltrim(COALESCE(dnf.codorcamento, ''), '0') = ltrim(COALESCE(snf.orcamento, ''), '0') "
+        f"WHERE ltrim(COALESCE(dnf.codos, ''), '0') = ltrim(CAST({coluna} AS TEXT), '0') "
+        f"AND {nota_s} = ?) "
+        "OR EXISTS (SELECT 1 FROM oficina_nfse nfs "
+        "JOIN next_pedido_detalhe dnf "
+        "ON ltrim(COALESCE(dnf.os_oficina, ''), '0') = ltrim(CAST(nfs.ref_id AS TEXT), '0') "
+        "WHERE lower(COALESCE(nfs.ref_nf, '')) = 'os' AND nfs.numero_nf > 0 "
+        f"AND ltrim(COALESCE(dnf.codos, ''), '0') = ltrim(CAST({coluna} AS TEXT), '0') "
+        "AND ltrim(CAST(nfs.numero_nf AS TEXT), '0') = ?)"
+        ")",
+        4,
+    )
+
+
+def _sql_notas_pedido(coluna_venda: str) -> tuple[str, int]:
+    nota_d = _expr_nota("dnf.nota_fiscal")
+    nota_item = _expr_nota("v.nota")
+    return (
+        "("
+        f"{nota_item} = ? "
+        "OR EXISTS (SELECT 1 FROM next_pedido_detalhe dnf "
+        f"WHERE ltrim(COALESCE(dnf.codvenda, ''), '0') = ltrim(COALESCE({coluna_venda}, ''), '0') "
+        f"AND {nota_d} = ?) "
+        "OR EXISTS (SELECT 1 FROM oficina_nfse nfs "
+        "JOIN next_pedido_detalhe dnf "
+        "ON ltrim(COALESCE(dnf.os_oficina, ''), '0') = ltrim(CAST(nfs.ref_id AS TEXT), '0') "
+        "WHERE lower(COALESCE(nfs.ref_nf, '')) = 'os' AND nfs.numero_nf > 0 "
+        f"AND ltrim(COALESCE(dnf.codvenda, ''), '0') = ltrim(COALESCE({coluna_venda}, ''), '0') "
+        "AND ltrim(CAST(nfs.numero_nf AS TEXT), '0') = ?)"
+        ")",
+        3,
+    )
+
+
+def _sql_notas_detalhe(alias: str = "d") -> tuple[str, int]:
+    nota_d = _expr_nota(f"{alias}.nota_fiscal")
+    nota_v = _expr_nota("vnf.nota")
+    nota_s = _expr_nota("snf.nota")
+    return (
+        "("
+        f"{nota_d} = ? "
+        "OR EXISTS (SELECT 1 FROM next_venda_item vnf "
+        f"WHERE ltrim(COALESCE(vnf.codvenda, ''), '0') = ltrim(COALESCE({alias}.codvenda, ''), '0') "
+        f"AND {nota_v} = ?) "
+        "OR EXISTS (SELECT 1 FROM next_nf_saida snf "
+        f"WHERE ltrim(COALESCE(snf.orcamento, ''), '0') = ltrim(COALESCE({alias}.codorcamento, ''), '0') "
+        f"AND {nota_s} = ?) "
+        "OR EXISTS (SELECT 1 FROM oficina_nfse nfs "
+        "WHERE lower(COALESCE(nfs.ref_nf, '')) = 'os' AND nfs.numero_nf > 0 "
+        f"AND ltrim(CAST(nfs.ref_id AS TEXT), '0') = ltrim(COALESCE({alias}.os_oficina, ''), '0') "
+        "AND ltrim(CAST(nfs.numero_nf AS TEXT), '0') = ?)"
+        ")",
+        4,
+    )
+
+
+def _sql_notas_orcamento(coluna: str) -> tuple[str, int]:
+    nota_d = _expr_nota("dnf.nota_fiscal")
+    nota_s = _expr_nota("snf.nota")
+    return (
+        "("
+        "EXISTS (SELECT 1 FROM next_nf_saida snf "
+        f"WHERE ltrim(COALESCE(snf.orcamento, ''), '0') = ltrim(CAST({coluna} AS TEXT), '0') "
+        f"AND {nota_s} = ?) "
+        "OR EXISTS (SELECT 1 FROM next_pedido_detalhe dnf "
+        f"WHERE ltrim(COALESCE(dnf.codorcamento, ''), '0') = ltrim(CAST({coluna} AS TEXT), '0') "
+        f"AND {nota_d} = ?) "
+        "OR EXISTS (SELECT 1 FROM oficina_nfse nfs "
+        "JOIN next_pedido_detalhe dnf "
+        "ON ltrim(COALESCE(dnf.os_oficina, ''), '0') = ltrim(CAST(nfs.ref_id AS TEXT), '0') "
+        "WHERE lower(COALESCE(nfs.ref_nf, '')) = 'os' AND nfs.numero_nf > 0 "
+        f"AND ltrim(COALESCE(dnf.codorcamento, ''), '0') = ltrim(CAST({coluna} AS TEXT), '0') "
+        "AND ltrim(CAST(nfs.numero_nf AS TEXT), '0') = ?)"
+        ")",
+        3,
+    )
+
+
+def _sql_notas_lancamento() -> tuple[str, int]:
+    nota_d = _expr_nota("dnf.nota_fiscal")
+    nota_v = _expr_nota("vnf.nota")
+    return (
+        "("
+        "EXISTS (SELECT 1 FROM next_pedido_detalhe dnf "
+        "LEFT JOIN next_venda_item vnf "
+        "ON ltrim(COALESCE(vnf.codvenda, ''), '0') = ltrim(COALESCE(dnf.codvenda, ''), '0') "
+        f"WHERE ltrim(COALESCE(dnf.codvenda, ''), '0') = {_PEDIDO_NO_HISTORICO} "
+        f"AND ({nota_d} = ? OR {nota_v} = ?)) "
+        "OR EXISTS (SELECT 1 FROM oficina_nfse nfs "
+        "JOIN next_pedido_detalhe dnf "
+        "ON ltrim(COALESCE(dnf.os_oficina, ''), '0') = ltrim(CAST(nfs.ref_id AS TEXT), '0') "
+        "WHERE lower(COALESCE(nfs.ref_nf, '')) = 'os' AND nfs.numero_nf > 0 "
+        f"AND ltrim(COALESCE(dnf.codvenda, ''), '0') = {_PEDIDO_NO_HISTORICO} "
+        "AND ltrim(CAST(nfs.numero_nf AS TEXT), '0') = ?) "
+        "OR ltrim(split_part(COALESCE(duplicata, ''), '/', 1), '0') = ?"
+        ")",
+        4,
+    )
+
+
+def anexar_busca_nota(partes: list, params: list, texto: str, consulta) -> None:
+    sql, quantidade = consulta
+    for numero in numeros_de_nota(texto):
+        partes.append(sql)
+        params.extend([numero] * quantidade)
+
+
+def _query_chaves(sql: str, chaves: list[str]) -> pd.DataFrame:
+    unicos: list[str] = []
+    for valor in chaves:
+        chave = _chave_numero(valor)
+        if chave and chave not in unicos:
+            unicos.append(chave)
+    if not unicos:
+        return pd.DataFrame()
+    vezes = sql.count("{marcas}")
+    frames = []
+    for inicio in range(0, len(unicos), 400):
+        lote = unicos[inicio : inicio + 400]
+        marcas = ", ".join("?" for _ in lote)
+        frames.append(query(sql.replace("{marcas}", marcas), tuple(lote * vezes)))
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
+def _guardar_nota(mapa: dict[str, list], chave, tipo: str, numero) -> None:
+    codigo = _chave_numero(chave)
+    nota = _chave_numero(numero)
+    if not codigo or not nota:
+        return
+    par = (tipo, nota)
+    lista = mapa.setdefault(codigo, [])
+    if par not in lista:
+        lista.append(par)
+
+
+def _texto_notas(pares: list[tuple[str, str]] | None) -> str:
+    if not pares:
+        return ""
+    vistos = []
+    for tipo, numero in pares:
+        rotulo = f"{tipo} {numero}"
+        if rotulo not in vistos:
+            vistos.append(rotulo)
+    return " · ".join(vistos)
+
+
+def _mapa_de_frame(frame: pd.DataFrame) -> dict[str, str]:
+    mapa: dict[str, list] = {}
+    if frame is None or frame.empty:
+        return {}
+    for linha in frame.itertuples(index=False):
+        _guardar_nota(mapa, linha.chave, str(linha.tipo), linha.numero)
+    return {chave: _texto_notas(pares) for chave, pares in mapa.items()}
+
+
+def mapa_notas_os_oficina(numeros: list[str]) -> dict[str, str]:
+    nfs = _query_chaves(
+        """
+        SELECT ltrim(CAST(ref_id AS TEXT), '0') AS chave, 'NFS-e' AS tipo,
+               ltrim(CAST(numero_nf AS TEXT), '0') AS numero
+        FROM oficina_nfse
+        WHERE numero_nf > 0
+          AND lower(COALESCE(ref_nf, '')) = 'os'
+          AND ltrim(CAST(ref_id AS TEXT), '0') IN ({marcas})
+        """,
+        numeros,
+    )
+    nfe = _query_chaves(
+        """
+        SELECT chave, 'NF-e' AS tipo, numero FROM (
+            SELECT ltrim(COALESCE(os_oficina, ''), '0') AS chave,
+                   """
+        + _expr_nota("nota_fiscal")
+        + """ AS numero
+            FROM next_pedido_detalhe
+            WHERE ltrim(COALESCE(os_oficina, ''), '0') IN ({marcas})
+            UNION
+            SELECT ltrim(COALESCE(d.os_oficina, ''), '0'),
+                   """
+        + _expr_nota("v.nota")
+        + """
+            FROM next_pedido_detalhe d
+            JOIN next_venda_item v
+              ON ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(d.codvenda, ''), '0')
+            WHERE ltrim(COALESCE(d.os_oficina, ''), '0') IN ({marcas})
+              AND TRIM(COALESCE(v.nota, '')) <> ''
+        ) notas
+        WHERE numero IS NOT NULL
+        """,
+        numeros,
+    )
+    return _mapa_de_frame(pd.concat([nfs, nfe], ignore_index=True) if not nfs.empty or not nfe.empty else nfs)
+
+
+def mapa_notas_pedido(numeros: list[str]) -> dict[str, str]:
+    frame = _query_chaves(
+        """
+        SELECT chave, tipo, numero FROM (
+            SELECT ltrim(COALESCE(codvenda, ''), '0') AS chave, 'NF-e' AS tipo,
+                   """
+        + _expr_nota("nota_fiscal")
+        + """ AS numero
+            FROM next_pedido_detalhe
+            WHERE ltrim(COALESCE(codvenda, ''), '0') IN ({marcas})
+            UNION
+            SELECT ltrim(COALESCE(codvenda, ''), '0'), 'NF-e',
+                   """
+        + _expr_nota("nota")
+        + """
+            FROM next_venda_item
+            WHERE ltrim(COALESCE(codvenda, ''), '0') IN ({marcas})
+              AND TRIM(COALESCE(nota, '')) <> ''
+            UNION
+            SELECT ltrim(COALESCE(d.codvenda, ''), '0'), 'NFS-e',
+                   ltrim(CAST(nfs.numero_nf AS TEXT), '0')
+            FROM next_pedido_detalhe d
+            JOIN oficina_nfse nfs
+              ON lower(COALESCE(nfs.ref_nf, '')) = 'os'
+             AND nfs.numero_nf > 0
+             AND ltrim(CAST(nfs.ref_id AS TEXT), '0') = ltrim(COALESCE(d.os_oficina, ''), '0')
+            WHERE ltrim(COALESCE(d.codvenda, ''), '0') IN ({marcas})
+        ) notas
+        WHERE numero IS NOT NULL AND numero <> ''
+        """,
+        numeros,
+    )
+    return _mapa_de_frame(frame)
+
+
+def mapa_notas_os_next(numeros: list[str]) -> dict[str, str]:
+    frame = _query_chaves(
+        """
+        SELECT chave, tipo, numero FROM (
+            SELECT ltrim(COALESCE(d.codos, ''), '0') AS chave, 'NF-e' AS tipo,
+                   """
+        + _expr_nota("d.nota_fiscal")
+        + """ AS numero
+            FROM next_pedido_detalhe d
+            WHERE ltrim(COALESCE(d.codos, ''), '0') IN ({marcas})
+            UNION
+            SELECT ltrim(COALESCE(d.codos, ''), '0'), 'NF-e',
+                   """
+        + _expr_nota("v.nota")
+        + """
+            FROM next_pedido_detalhe d
+            JOIN next_venda_item v
+              ON ltrim(COALESCE(v.codvenda, ''), '0') = ltrim(COALESCE(d.codvenda, ''), '0')
+            WHERE ltrim(COALESCE(d.codos, ''), '0') IN ({marcas})
+              AND TRIM(COALESCE(v.nota, '')) <> ''
+            UNION
+            SELECT ltrim(COALESCE(d.codos, ''), '0'), 'NF-e',
+                   """
+        + _expr_nota("snf.nota")
+        + """
+            FROM next_pedido_detalhe d
+            JOIN next_nf_saida snf
+              ON ltrim(COALESCE(snf.orcamento, ''), '0') = ltrim(COALESCE(d.codorcamento, ''), '0')
+            WHERE ltrim(COALESCE(d.codos, ''), '0') IN ({marcas})
+              AND TRIM(COALESCE(snf.nota, '')) <> ''
+            UNION
+            SELECT ltrim(COALESCE(d.codos, ''), '0'), 'NFS-e',
+                   ltrim(CAST(nfs.numero_nf AS TEXT), '0')
+            FROM next_pedido_detalhe d
+            JOIN oficina_nfse nfs
+              ON lower(COALESCE(nfs.ref_nf, '')) = 'os'
+             AND nfs.numero_nf > 0
+             AND ltrim(CAST(nfs.ref_id AS TEXT), '0') = ltrim(COALESCE(d.os_oficina, ''), '0')
+            WHERE ltrim(COALESCE(d.codos, ''), '0') IN ({marcas})
+        ) notas
+        WHERE chave <> '' AND numero IS NOT NULL AND numero <> ''
+        """,
+        numeros,
+    )
+    return _mapa_de_frame(frame)
+
+
+def mapa_notas_orcamento(numeros: list[str]) -> dict[str, str]:
+    frame = _query_chaves(
+        """
+        SELECT chave, tipo, numero FROM (
+            SELECT ltrim(COALESCE(orcamento, ''), '0') AS chave, 'NF-e' AS tipo,
+                   """
+        + _expr_nota("nota")
+        + """ AS numero
+            FROM next_nf_saida
+            WHERE ltrim(COALESCE(orcamento, ''), '0') IN ({marcas})
+              AND TRIM(COALESCE(nota, '')) <> ''
+            UNION
+            SELECT ltrim(COALESCE(codorcamento, ''), '0'), 'NF-e',
+                   """
+        + _expr_nota("nota_fiscal")
+        + """
+            FROM next_pedido_detalhe
+            WHERE ltrim(COALESCE(codorcamento, ''), '0') IN ({marcas})
+            UNION
+            SELECT ltrim(COALESCE(d.codorcamento, ''), '0'), 'NFS-e',
+                   ltrim(CAST(nfs.numero_nf AS TEXT), '0')
+            FROM next_pedido_detalhe d
+            JOIN oficina_nfse nfs
+              ON lower(COALESCE(nfs.ref_nf, '')) = 'os'
+             AND nfs.numero_nf > 0
+             AND ltrim(CAST(nfs.ref_id AS TEXT), '0') = ltrim(COALESCE(d.os_oficina, ''), '0')
+            WHERE ltrim(COALESCE(d.codorcamento, ''), '0') IN ({marcas})
+        ) notas
+        WHERE chave <> '' AND numero IS NOT NULL AND numero <> ''
+        """,
+        numeros,
+    )
+    return _mapa_de_frame(frame)
+
+
+def _nota_duplicata(valor) -> str:
+    texto = texto_limpo(valor)
+    if not texto:
+        return ""
+    return numero_exato_busca(texto.split("/", 1)[0])
+
+
+_RE_NOTA_HISTORICO = re.compile(
+    r"(?i)(?:nota fiscal(?: de entrada)?|nfs-?e|nf-?e|nro\.?|nf)\s*(\d{3,})"
+)
+
+
+def _numeros_nota_historico(texto: str) -> list[str]:
+    vistos = []
+    for achado in _RE_NOTA_HISTORICO.finditer(texto or ""):
+        numero = str(int(achado.group(1)))
+        if numero not in vistos:
+            vistos.append(numero)
+    return vistos
+
+
+def _juntar_rotulo_nota(texto: str, tipo: str, numero: str) -> str:
+    if not numero:
+        return texto
+    rotulo = f"{tipo} {numero}"
+    if rotulo in (texto or ""):
+        return texto
+    return f"{texto} · {rotulo}" if texto else rotulo
+
+
+def serie_notas_lancamento(contas: pd.DataFrame, tipo: str) -> list[str]:
+    if contas is None or contas.empty:
+        return []
+    historico_col = "descricao" if "descricao" in contas.columns else "historico"
+    duplicata_col = "duplicata" if "duplicata" in contas.columns else "parcela" if "parcela" in contas.columns else ""
+    historicos = contas[historico_col].tolist() if historico_col in contas.columns else [""] * len(contas)
+    duplicatas = contas[duplicata_col].tolist() if duplicata_col else [""] * len(contas)
+    if tipo == "pagar":
+        linhas = []
+        for historico, duplicata in zip(historicos, duplicatas, strict=True):
+            texto = ""
+            numero = _nota_duplicata(duplicata)
+            if numero:
+                texto = _juntar_rotulo_nota(texto, "NF-e", numero)
+            for extra in _numeros_nota_historico(texto_limpo(historico)):
+                texto = _juntar_rotulo_nota(texto, "NF-e", extra)
+            linhas.append(texto)
+        return linhas
+    pedidos = [numero_pedido_texto(valor) for valor in historicos]
+    mapa = mapa_notas_pedido(pedidos)
+    linhas = []
+    for historico, duplicata, pedido in zip(historicos, duplicatas, pedidos, strict=True):
+        texto = mapa.get(_chave_numero(pedido), "")
+        numero = _nota_duplicata(duplicata)
+        if numero and f"NF-e {numero}" not in texto and f"NFS-e {numero}" not in texto:
+            texto = _juntar_rotulo_nota(texto, "NF-e", numero)
+        for extra in _numeros_nota_historico(texto_limpo(historico)):
+            if f"NF-e {extra}" not in texto and f"NFS-e {extra}" not in texto:
+                texto = _juntar_rotulo_nota(texto, "NF-e", extra)
+        linhas.append(texto)
+    return linhas
+
+
+def mostrar_bloco_notas(texto: str) -> None:
+    st.markdown("**Notas fiscais**")
+    st.caption((texto or "").strip() or "Sem nota fiscal vinculada.")
+
+
 def card_numero_exato(titulo: str, chave: str, ajuda: str) -> str:
     with st.container(border=True):
         st.markdown(f"**{titulo}**")
@@ -414,6 +844,8 @@ def clausula_pesquisa_oficina(termo: str, params: list) -> str:
         for item in termos:
             partes.append(comparar_busca(campo))
             params.append(like(item))
+    for item in termos:
+        anexar_busca_nota(partes, params, item, _sql_notas_os_oficina("oficina_financeiro.os"))
     existe = []
     for campo in (
         "o.id_os",
@@ -975,6 +1407,7 @@ def _bloco_campos_os(palavra: str) -> tuple[str, list]:
         for campo in ("placa", "placa_veiculo", "obs"):
             partes.append(comparar_compacto(campo))
             params.append(like(compacto))
+    anexar_busca_nota(partes, params, palavra, _sql_notas_os_oficina("oficina_os.id_os"))
     return "(" + " OR ".join(partes) + ")", params
 
 
@@ -1080,7 +1513,7 @@ def aba_os() -> None:
     f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
     texto = f1.text_input(
         "Pesquisar",
-        placeholder="Placa e peça do pedido, cliente, serviço ou nº da OS",
+        placeholder="Placa, cliente, serviço, nº da OS ou da nota fiscal",
         key="busca_os",
         help="A placa na observação do pedido é cruzada com a peça desse pedido para achar a ordem.",
     )
@@ -1140,6 +1573,12 @@ def aba_os() -> None:
     visivel["Número da O.S."] = visivel["Número da O.S."].map(
         lambda valor: "" if numero_os(valor) is None else str(numero_os(valor))
     )
+    mapa_notas = mapa_notas_os_oficina(visivel["Número da O.S."].tolist())
+    visivel.insert(
+        1,
+        "Notas",
+        [mapa_notas.get(str(valor), "") or "—" for valor in visivel["Número da O.S."].tolist()],
+    )
     st.caption(f"{inteiro(len(visivel))} O.S. nesta lista, uma linha por ordem")
     if visivel.empty:
         if not card_placa_oficina_top(texto):
@@ -1147,6 +1586,11 @@ def aba_os() -> None:
     else:
         st.caption("Clique no número da O.S. para abrir a ordem completa.")
         config = column_config(list(visivel.columns))
+        config["Notas"] = st.column_config.TextColumn(
+            "Notas",
+            width=180,
+            help="NF-e de produto e NFS-e de serviço vinculadas à ordem.",
+        )
         config["Número da O.S."] = st.column_config.ButtonColumn(
             "Número da O.S.",
             type="primary",
@@ -1918,6 +2362,7 @@ def mostrar_cartao_pedido(codigo: str, detalhe: dict) -> None:
             _texto_detalhe(detalhe.get("os_oficina")),
             texto_os_top(_texto_detalhe(detalhe.get("observacoes"))),
         )
+        mostrar_bloco_notas(mapa_notas_pedido([_chave_numero(codigo)]).get(_chave_numero(codigo), ""))
         mostrar_baixa_documentos_pedido(codigo, detalhe)
 
 
@@ -1992,6 +2437,7 @@ def render_os(numero: int) -> None:
             _juntar_codigos([str(numero), vinculos["os_oficina"]]),
             juntar_numeros(texto_os_top(_texto_detalhe(linha.obs)), vinculos.get("os_top")),
         )
+        mostrar_bloco_notas(mapa_notas_os_oficina([str(numero)]).get(str(numero), ""))
         mostrar_baixa_documentos_os(numero)
     st.table(
         {
@@ -2130,7 +2576,7 @@ def pesquisa_financeiro() -> str:
         termo_digitado = busca.text_input(
             "Buscar",
             key="fin_termo_campo",
-            placeholder="Cliente, placa, O.S., pedido, mecânico, observação ou valor. Pode combinar.",
+            placeholder="Cliente, placa, O.S., pedido, nota fiscal, mecânico ou valor. Pode combinar.",
             persist_state="session",
         )
         status.selectbox("Status", opcoes, key="os_opcao")
@@ -2147,7 +2593,7 @@ def pesquisa_financeiro() -> str:
         st.session_state.fin_termo = str(termo_digitado or "").strip()
     termo = str(st.session_state.get("fin_termo") or "").strip()
     st.caption(
-        "Combine cliente, placa, número da O.S., do pedido, mecânico, observação e valor da dívida. "
+        "Combine cliente, placa, número da O.S., do pedido, da NF-e, da NFS-e, mecânico, observação e valor da dívida. "
         "Também combina com vencimento, baixa e status."
     )
     return termo
@@ -2157,6 +2603,15 @@ def tabela_contas(frame: pd.DataFrame, origem: str, chave: str) -> None:
     if frame.empty:
         st.info("Nenhuma conta encontrada com esses filtros.")
         return
+    if "os" in frame.columns:
+        chaves_os = ["" if numero_os(valor) is None else str(numero_os(valor)) for valor in frame["os"].tolist()]
+        mapa_notas = mapa_notas_os_oficina(chaves_os)
+        frame = frame.copy()
+        frame.insert(
+            list(frame.columns).index("os") + 1,
+            "Notas",
+            [mapa_notas.get(chave_os, "") or "—" for chave_os in chaves_os],
+        )
     visivel = format_frame(com_dias_vencidos(frame))
     if "os" in visivel.columns:
         visivel["os"] = visivel["os"].map(
@@ -2193,6 +2648,8 @@ def clausula_historico(termo: str, params: list) -> str:
         for item in termos:
             partes.append(comparar_busca(campo))
             params.append(like(item))
+    for item in termos:
+        anexar_busca_nota(partes, params, item, _sql_notas_os_oficina("oficina_os.id_os"))
     return " AND (" + " OR ".join(partes) + ")"
 
 
@@ -3183,6 +3640,7 @@ def _ficha_conta(linha: pd.Series, dias: int | None, *, ocultar_titulo: bool = F
     pares = [
         ("Cliente", texto_limpo(linha["nome"]) or "—"),
         ("Nº OS", str(numero) if numero is not None else "—"),
+        ("Notas fiscais", mapa_notas_os_oficina([str(numero)]).get(str(numero), "") or "—" if numero is not None else "—"),
         ("Descrição", texto_limpo(linha["descricao"]) or "—"),
         ("Parcela", texto_limpo(linha["parcela"]) or "—"),
     ]
@@ -3864,10 +4322,14 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
             strict=True,
         )
     ]
+    mapa_notas = mapa_notas_os_oficina(["" if numero is None else str(numero) for numero in numeros])
     grade = {
         "O.S.": coluna_os,
         "Pedido": coluna_pedido,
         "Cliente": [texto_limpo(valor) or "—" for valor in contas["nome"].tolist()],
+        "Notas": [
+            mapa_notas.get("" if numero is None else str(numero), "") or "—" for numero in numeros
+        ],
         "Descrição": [texto_limpo(valor) or "—" for valor in contas["descricao"].tolist()],
         "Vencimento": [data_br(valor) or "—" for valor in contas["vencimento"].tolist()],
         "Dias vencidos": dias,
@@ -3929,6 +4391,11 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
             )
         ),
         "Cliente": st.column_config.TextColumn("Cliente", width=160),
+        "Notas": st.column_config.TextColumn(
+            "Notas",
+            width=180,
+            help="NF-e de produto e NFS-e de serviço vinculadas à O.S.",
+        ),
         "Descrição": st.column_config.TextColumn("Descrição", width=220),
         "Vencimento": st.column_config.TextColumn("Vencimento", width=110),
         "Dias vencidos": st.column_config.NumberColumn("Dias vencidos", format="%d", width=90),
@@ -3980,6 +4447,8 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
 
 
 def listar_baixas_recentes(contas: pd.DataFrame) -> None:
+    numeros_recentes = ["" if numero_os(valor) is None else str(numero_os(valor)) for valor in contas["os"].tolist()]
+    mapa_notas = mapa_notas_os_oficina(numeros_recentes)
     cab = st.columns([1.05, 3.3, 1.45, 1.45, 1.35], vertical_alignment="center")
     for coluna, titulo in zip(cab, ("Nº OS", "Descrição", "Pagamento", "Valor pago", ""), strict=True):
         if titulo:
@@ -3999,6 +4468,8 @@ def listar_baixas_recentes(contas: pd.DataFrame) -> None:
                     args=(numero, "recentes"),
                 )
             cols[1].write(texto_limpo(registro.descricao) or "—")
+            nota_recente = mapa_notas.get("" if numero is None else str(numero), "")
+            cols[1].caption(nota_recente or "Sem nota fiscal vinculada")
             cols[2].write(data_br(registro.dt_pagamento) or "—")
             cols[3].write(brl(registro.valor_pago))
             cols[4].button(
@@ -4128,6 +4599,7 @@ def _clausula_lista_os(termo: str, params: list) -> str:
             params.append(valor)
         if item.isdigit():
             pedidos.append(str(int(item)))
+        anexar_busca_nota(partes, params, item, _sql_notas_os_oficina("oficina_financeiro.os"))
     if pedidos:
         marcas = ", ".join("?" for _ in pedidos)
         partes.append(
@@ -4276,7 +4748,7 @@ def aba_financeiro() -> None:
     f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
     texto = f1.text_input(
         "Pesquisar",
-        placeholder="OS, cliente, descrição, documento ou observação",
+        placeholder="OS, cliente, nota fiscal, descrição, documento ou observação",
         key="busca_fin",
         persist_state="session",
     )
@@ -4669,6 +5141,7 @@ def aba_clientes() -> None:
 
 
 def aba_nfse() -> None:
+    st.caption("Estas notas são NFS-e de serviço. O número da NFS-e também encontra a O.S. nas outras pesquisas.")
     status = options("SELECT DISTINCT status_nf FROM oficina_nfse WHERE status_nf IS NOT NULL ORDER BY 1")
     f1, f2, f3 = st.columns([2, 1, 1])
     texto = f1.text_input(
@@ -7196,6 +7669,7 @@ def clausula_documento_financeiro(termo: str, params: list) -> str:
             params.append(numero)
             partes.append("ltrim(split_part(COALESCE(duplicata, ''), '/', 1), '0') = ?")
             params.append(numero)
+            anexar_busca_nota(partes, params, numero, _sql_notas_lancamento())
         valor = _valor_busca(item)
         if valor is not None and item.isdigit():
             partes.append("COALESCE(valor_liquido, 0) >= ? AND COALESCE(valor_liquido, 0) < ?")
@@ -7225,9 +7699,9 @@ def pesquisa_next(tipo: str) -> str:
     with st.form(f"pesquisa_next_{tipo}", border=True):
         campo, acao = st.columns([4, 1], vertical_alignment="bottom")
         termo_digitado = campo.text_input(
-            "Pesquisar por pedido, O.S., orçamento, placa, observação, cliente ou histórico",
+            "Pesquisar por pedido, O.S., orçamento, nota fiscal, placa, observação, cliente ou histórico",
             key=f"next_termo_campo_{tipo}",
-            placeholder="Pedido, O.S., orçamento, placa, observação ou cliente",
+            placeholder="Pedido, O.S., orçamento, nota fiscal, placa ou cliente",
             persist_state="session",
         )
         pesquisou = acao.form_submit_button("Pesquisar", type="primary", width="stretch")
@@ -10143,6 +10617,7 @@ def listar_next_abertas(
     mostrar_dias: bool = True,
     mostrar_vinculo: bool = False,
     mostrar_excluir: bool = False,
+    tipo: str = "receber",
 ) -> None:
     st.session_state[chave_ids] = [int(valor) for valor in contas["id"].tolist()]
     chave_pedido = f"{chave_ids}_pedidos"
@@ -10170,9 +10645,11 @@ def listar_next_abertas(
         os_tela = celulas_os(os_next, os_oficina, os_top, mapa_os)
     else:
         os_tela = []
+    notas_lista = [texto or "—" for texto in serie_notas_lancamento(contas, tipo)]
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
+        "Notas": notas_lista,
         "Vencimento": contas["vencimento"].map(lambda valor: data_br(valor) or "—"),
         "Valor da dívida": [
             valor_divida_exibida(valor, pago, juros, multa)
@@ -10195,6 +10672,7 @@ def listar_next_abertas(
         colunas = {
             "Código": colunas["Código"],
             "Descrição": colunas["Descrição"],
+            "Notas": colunas["Notas"],
             "Vencimento": colunas["Vencimento"],
             "Dias vencidos": [
                 dias_em_atraso(vencimento, quitado)
@@ -10226,6 +10704,11 @@ def listar_next_abertas(
     config = {
         "Código": st.column_config.TextColumn("Código", width="small"),
         "Descrição": st.column_config.TextColumn("Descrição", width=160),
+        "Notas": st.column_config.TextColumn(
+            "Notas",
+            width=170,
+            help="NF-e de produto ou NFS-e de serviço vinculada ao documento.",
+        ),
         "Vencimento": st.column_config.TextColumn("Vencimento", width="small"),
         "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width="small"),
         "Pedido": coluna_numero(
@@ -10319,10 +10802,13 @@ def listar_pagar_a_vencer_por_mes(contas: pd.DataFrame, total_lista) -> None:
                 alt=f"Contas a pagar a vencer em {titulo}",
                 mostrar_dias=False,
                 mostrar_excluir=True,
+                tipo="pagar",
             )
 
 
-def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False, mostrar_excluir: bool = False) -> None:
+def listar_next_recentes(
+    contas: pd.DataFrame, *, mostrar_vinculo: bool = False, mostrar_excluir: bool = False, tipo: str = "receber"
+) -> None:
     st.session_state.nx_ids_recentes = [int(valor) for valor in contas["id"].tolist()]
     pedidos = [numero_pedido_texto(valor) for valor in contas["descricao"].tolist()]
     st.session_state.nx_pedidos_recentes = pedidos
@@ -10349,9 +10835,11 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
         os_tela = celulas_os(os_next, os_oficina, os_top, mapa_os)
     else:
         os_tela = []
+    notas_lista = [texto or "—" for texto in serie_notas_lancamento(contas, tipo)]
     colunas = {
         "Código": contas["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
         "Descrição": contas["descricao"].map(lambda valor: texto_limpo(valor) or "—"),
+        "Notas": notas_lista,
         "Pagamento": contas["dt_pagamento"].map(lambda valor: data_br(valor) or "—"),
         "Valor pago": pd.to_numeric(contas["valor_pago"], errors="coerce"),
         "Pedido": pedidos_tela,
@@ -10362,6 +10850,7 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
         colunas = {
             "Código": colunas["Código"],
             "Descrição": colunas["Descrição"],
+            "Notas": colunas["Notas"],
             "Pagamento": colunas["Pagamento"],
             "Valor pago": colunas["Valor pago"],
             "Pedido": pedidos_tela,
@@ -10375,6 +10864,11 @@ def listar_next_recentes(contas: pd.DataFrame, *, mostrar_vinculo: bool = False,
     config = {
         "Código": st.column_config.TextColumn("Código", width="small"),
         "Descrição": st.column_config.TextColumn("Descrição", width=160),
+        "Notas": st.column_config.TextColumn(
+            "Notas",
+            width=170,
+            help="NF-e de produto ou NFS-e de serviço vinculada ao documento.",
+        ),
         "Pagamento": st.column_config.TextColumn("Pagamento", width="small"),
         "Valor pago": st.column_config.NumberColumn("Valor pago", format="R$ %.2f", width="small"),
         "Pedido": coluna_numero(
@@ -10871,10 +11365,16 @@ def _ficha_next(
     juros = valor_banco(linha.get("juros"))
     multa = valor_banco(linha.get("multa"))
     valor = valor_banco(linha["valor"])
+    tipo_conta = "pagar" if _conta_a_pagar(linha) else "receber"
+    notas_conta = serie_notas_lancamento(
+        pd.DataFrame({"descricao": [linha.get("descricao")], "parcela": [linha.get("parcela")]}),
+        tipo_conta,
+    )
     pares = [
-        ("Fornecedor" if _conta_a_pagar(linha) else "Cliente", texto_limpo(linha["nome"]) or "—"),
+        ("Fornecedor" if tipo_conta == "pagar" else "Cliente", texto_limpo(linha["nome"]) or "—"),
         ("Código", texto_limpo(linha["codigo"]) or "—"),
         ("Descrição", texto_limpo(linha["descricao"]) or "—"),
+        ("Notas fiscais", notas_conta[0] if notas_conta else "—"),
         ("Parcela", texto_limpo(linha["parcela"]) or "—"),
     ]
     if not ocultar_titulo:
@@ -11409,7 +11909,7 @@ def _painel_operacao_contas(tipo: str) -> None:
     descricao_sql = "COALESCE(NULLIF(TRIM(historico), ''), NULLIF(TRIM(nome), ''))"
     recentes = query(
         f"""
-        SELECT id, codigo, {descricao_sql} AS descricao, vencimento,
+        SELECT id, codigo, duplicata, {descricao_sql} AS descricao, vencimento,
                valor_liquido AS valor, COALESCE(valor_pago, 0) AS valor_pago,
                data_pagamento AS dt_pagamento, quitado
         FROM next_lancamento
@@ -11425,7 +11925,7 @@ def _painel_operacao_contas(tipo: str) -> None:
     )
     abertas = query(
         f"""
-        SELECT id, codigo, {descricao_sql} AS descricao,
+        SELECT id, codigo, duplicata, {descricao_sql} AS descricao,
                COALESCE(NULLIF(TRIM(nome), ''), NULLIF(TRIM(historico), ''), 'Sem identificação') AS cliente,
                vencimento,
                valor_liquido AS valor, COALESCE(valor_pago, 0) AS valor_pago,
@@ -11524,6 +12024,7 @@ def _painel_operacao_contas(tipo: str) -> None:
                 vermelho=True,
                 mostrar_vinculo=tipo == "receber",
                 mostrar_excluir=tipo == "pagar",
+                tipo=tipo,
             )
     if tipo == "pagar":
         listar_pagar_a_vencer_por_mes(a_vencer, total_lista)
@@ -11549,6 +12050,7 @@ def _painel_operacao_contas(tipo: str) -> None:
                     ao_clicar=click_baixar_avencer,
                     alt="Contas a vencer do Next",
                     mostrar_vinculo=True,
+                    tipo=tipo,
                 )
     st.html('<div id="next-recentes" style="scroll-margin-top:80px"></div>')
     st.subheader("Documentos baixados")
@@ -11569,7 +12071,7 @@ def _painel_operacao_contas(tipo: str) -> None:
         r1, r2 = st.columns(2)
         r1.metric("Documentos baixados", inteiro(len(recentes)))
         r2.metric("Valor dessas baixas", brl(recentes["valor_pago"].sum()))
-        listar_next_recentes(recentes, mostrar_vinculo=tipo == "receber")
+        listar_next_recentes(recentes, mostrar_vinculo=tipo == "receber", tipo=tipo)
     exp_todas = st.expander("Todas as contas", on_change="rerun")
     if exp_todas.open:
         with exp_todas:
@@ -11603,7 +12105,7 @@ def _corpo_todas_contas(tipo: str, limite_recente: str, descricao_sql: str) -> N
         f1, f2, f3 = st.columns([2, 1, 1])
         texto = f1.text_input(
             "Pesquisar",
-            placeholder="Código, nome, nota, histórico, observação ou valor. Pode combinar.",
+            placeholder="Código, nome, NF-e, NFS-e, histórico, observação ou valor. Pode combinar.",
             key="busca_next_fin",
             persist_state="session",
         )
@@ -11706,6 +12208,13 @@ def _corpo_todas_contas(tipo: str, limite_recente: str, descricao_sql: str) -> N
     m3.metric("Valor baixado", brl(totais.iat[0, 2]))
     if tipo == "receber" and not frame.empty:
         frame = ordenar_contas_receber(frame)
+    if not frame.empty:
+        frame = frame.copy()
+        frame.insert(
+            list(frame.columns).index("descricao") + 1,
+            "Notas",
+            [texto or "—" for texto in serie_notas_lancamento(frame, tipo)],
+        )
     tabela_next(frame, "fin", destacar_dias=tipo == "receber", excluir=tipo == "pagar")
 
 
@@ -11817,9 +12326,9 @@ def painel_contas_next() -> None:
                 "Buscar",
                 key="nx_pessoa",
                 placeholder=(
-                    "Fornecedor, nota, histórico ou valor. Pode combinar."
+                    "Fornecedor, número da NF-e, histórico ou valor. Pode combinar."
                     if tipo == "pagar"
-                    else "Cliente, placa, O.S., pedido ou valor. Pode combinar."
+                    else "Cliente, placa, O.S., pedido, NF-e, NFS-e ou valor. Pode combinar."
                 ),
             )
             status.selectbox(
@@ -11839,7 +12348,7 @@ def painel_contas_next() -> None:
         st.caption(
             "Combine fornecedor, número da nota, termos do histórico e valor da dívida. Também combina com vencimento, baixa e status."
             if tipo == "pagar"
-            else "Combine cliente, placa, número da O.S., do pedido e do orçamento, serviço, mecânico e valor da dívida. "
+            else "Combine cliente, placa, número da O.S., do pedido, do orçamento, da NF-e, da NFS-e, serviço, mecânico e valor da dívida. "
             "Também combina com vencimento, baixa e status."
         )
     if buscou:
@@ -11960,6 +12469,13 @@ def painel_contas_next() -> None:
             "Dias vencidos": dias_resultado,
             "Nome/Razão Social": frame["nome"].map(lambda valor: texto_limpo(valor) or "—"),
             "Histórico Lançamento": frame["historico"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Notas": [
+                texto or "—"
+                for texto in serie_notas_lancamento(
+                    pd.DataFrame({"descricao": frame["historico"], "duplicata": frame["duplicata"]}),
+                    tipo,
+                )
+            ],
             "Observação": frame["obs_conta"].map(texto_banco),
             "Data pagto.": frame["data_pagamento"].map(lambda valor: data_br(valor) or "—"),
             "Valor da Baixa": pago.where(pago > 0, baixa_planilha),
@@ -12021,6 +12537,11 @@ def painel_contas_next() -> None:
                 "Dias vencidos": st.column_config.NumberColumn("Dias vencidos", format="%d", width=56),
                 "Nome/Razão Social": st.column_config.TextColumn("Nome/Razão Social", width=140),
                 "Histórico Lançamento": st.column_config.TextColumn("Histórico Lançamento", width=160),
+                "Notas": st.column_config.TextColumn(
+                    "Notas",
+                    width=170,
+                    help="NF-e de produto ou NFS-e de serviço vinculada ao lançamento.",
+                ),
                 "Observação": st.column_config.TextColumn(
                     "Observação",
                     width=220,
@@ -12753,6 +13274,7 @@ def _clausula_pedido(palavra: str) -> tuple[str, list]:
     )
     partes.append(sql_obs)
     params.extend(params_obs)
+    anexar_busca_nota(partes, params, palavra, _sql_notas_pedido("v.codvenda"))
     veiculo, params_vei = _match_texto_os("osx", palavra)
     partes.append(
         "EXISTS (SELECT 1 FROM next_pedido_detalhe dpl "
@@ -12778,6 +13300,9 @@ def _where_pedidos_sem_item(termo: str, numero_exato: str) -> tuple[str, list]:
         if palavra.isdigit():
             condicao += " OR ltrim(COALESCE(d.codvenda, ''), '0') = ?"
             vals.append(str(int(palavra)))
+            sql_nota, qtd_nota = _sql_notas_detalhe("d")
+            condicao += " OR " + sql_nota
+            vals.extend([str(int(palavra))] * qtd_nota)
         else:
             condicao += " OR d.codvenda = ?"
             vals.append(palavra)
@@ -12823,6 +13348,7 @@ def _clausula_orcamento(palavra: str) -> tuple[str, list]:
     sql_obs, params_obs = _sql_obs_detalhe(_liga_obs_orcamento(), palavra)
     partes.append(sql_obs)
     params.extend(params_obs)
+    anexar_busca_nota(partes, params, palavra, _sql_notas_orcamento("o.numero"))
     veiculo, params_vei = _match_texto_os("osx", palavra)
     partes.append(
         "EXISTS (SELECT 1 FROM next_pedido_detalhe dpl "
@@ -12899,6 +13425,7 @@ def _clausula_os(palavra: str) -> tuple[str, list]:
     )
     partes.append(sql_obs)
     params.extend(params_obs)
+    anexar_busca_nota(partes, params, palavra, _sql_notas_os_next("o.codigo"))
     return "(" + " OR ".join(partes) + ")", params
 
 
@@ -12922,7 +13449,7 @@ def _legenda_cruz(ativa: str) -> tuple[str, str]:
             "Placa e peça, cliente, veículo ou número",
             "Os mais recentes aparecem primeiro. "
             "A pesquisa combina as palavras: placa e nome da peça, em qualquer ordem, "
-            "além de cliente, veículo e número da ordem. "
+            "além de cliente, veículo, número da ordem e número da NF-e ou da NFS-e. "
             "Abrir entra na ordem. Imprimir gera a via da O.S.",
         )
     if ativa == "pedido":
@@ -12930,7 +13457,7 @@ def _legenda_cruz(ativa: str) -> tuple[str, str]:
             "Placa e peça, cliente, pedido ou observação",
             "Os mais recentes aparecem primeiro. "
             "A pesquisa combina as palavras: placa e nome da peça, em qualquer ordem, "
-            "além de cliente, pedido e observação. "
+            "além de cliente, pedido, observação e número da NF-e ou da NFS-e. "
             "Abrir entra no pedido. Imprimir gera a via do pedido.",
         )
     if ativa == "orcamento":
@@ -12938,7 +13465,7 @@ def _legenda_cruz(ativa: str) -> tuple[str, str]:
             "Placa e peça, cliente, orçamento ou observação",
             "Os mais recentes aparecem primeiro. "
             "A pesquisa combina as palavras: placa e nome da peça, em qualquer ordem, "
-            "além de cliente, orçamento e observação. "
+            "além de cliente, orçamento, observação e número da NF-e ou da NFS-e. "
             "Abrir entra no orçamento. Imprimir gera a via do orçamento.",
         )
     return (
@@ -12952,10 +13479,26 @@ def _grade_documentos(lista: pd.DataFrame, pessoa: str) -> None:
         st.info("Nenhum documento com esse filtro.")
         return
     st.session_state.cruz_ids = [str(valor) for valor in lista["codigo"].tolist()]
+    ativa = st.session_state.get("cruz_lista") or "pedido"
+    if ativa == "entrada":
+        notas_grade = [f"NF-e {_chave_numero(valor) or texto_limpo(valor)}" for valor in lista["codigo"].tolist()]
+    elif ativa == "saida":
+        origem_nota = lista["nota_doc"] if "nota_doc" in lista.columns else lista["codigo"]
+        notas_grade = [f"NF-e {_chave_numero(valor) or texto_limpo(valor)}" for valor in origem_nota.tolist()]
+    else:
+        codigos = [texto_limpo(valor) for valor in lista["codigo"].tolist()]
+        if ativa == "pedido":
+            mapa_notas = mapa_notas_pedido(codigos)
+        elif ativa == "orcamento":
+            mapa_notas = mapa_notas_orcamento(codigos)
+        else:
+            mapa_notas = mapa_notas_os_next(codigos)
+        notas_grade = [mapa_notas.get(_chave_numero(codigo), "") or "—" for codigo in codigos]
     grade = pd.DataFrame(
         {
             "Abrir": [[":material/open_in_new: Abrir", ":material/print: Imprimir"]] * len(lista),
             "Número": lista["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Notas": notas_grade,
             "Data": lista["data"].map(lambda valor: data_br(valor) or "—"),
             pessoa: lista["pessoa"].map(lambda valor: texto_limpo(valor) or "—"),
             "Situação": lista["situacao"].map(lambda valor: texto_limpo(valor) or "—"),
@@ -12982,6 +13525,11 @@ def _grade_documentos(lista: pd.DataFrame, pessoa: str) -> None:
             key="cruz_click",
         ),
         "Número": st.column_config.TextColumn("Número", width="small"),
+        "Notas": st.column_config.TextColumn(
+            "Notas",
+            width=180,
+            help="NF-e de produto ou NFS-e de serviço vinculada ao documento.",
+        ),
         "Data": st.column_config.TextColumn("Data", width="small"),
         pessoa: st.column_config.TextColumn(pessoa, width=160),
         "Situação": st.column_config.TextColumn("Situação", width="small"),
@@ -14015,6 +14563,14 @@ def html_documento_next(tipo: str, codigo: str) -> str:
             total_txt = brl(linha["total"])
         elif not grade.empty:
             total_txt = brl(grade["Valor"].sum())
+    if tipo == "pedido":
+        notas_imp = mapa_notas_pedido([numero]).get(numero, "")
+    elif tipo == "orcamento":
+        notas_imp = mapa_notas_orcamento([numero]).get(numero, "")
+    else:
+        notas_imp = mapa_notas_os_next([numero]).get(numero, "")
+    if notas_imp:
+        campos.append(("Notas fiscais", notas_imp))
     corpo_campos = "".join(_linha_doc(rotulo, valor) for rotulo, valor in campos if texto_limpo(valor))
     obs_html = _linha_doc("Observações", obs) if obs else ""
     estilo = _estilo_documento() + """
@@ -14512,6 +15068,7 @@ def ficha_os(codigo: str) -> None:
             vinculos["os_oficina"],
             juntar_numeros(texto_os_top(_texto_detalhe(linha["observacoes"])), vinculos.get("os_top")),
         )
+        mostrar_bloco_notas(mapa_notas_os_next([_chave_numero(codigo)]).get(_chave_numero(codigo), ""))
         botao_financeiro_vinculado(_chave_numero(codigo), f"fin_os_{chave}")
         mostrar_baixas_pedidos(vinculos["pedido"], f"baixa_osnext_{chave}")
         c1, c2, c3, c4, c5 = st.columns(5)
@@ -14694,6 +15251,7 @@ def dialogo_documento_cruz() -> None:
                 vinculos["os_oficina"],
                 vinculos.get("os_top") or "",
             )
+            mostrar_bloco_notas(mapa_notas_orcamento([_chave_numero(codigo)]).get(_chave_numero(codigo), ""))
             mostrar_baixas_pedidos(vinculos["pedido"], f"baixa_orc_{_chave_numero(codigo)}")
         st.caption(
             f"{texto_limpo(cab.iat[0, 2]) or 'Sem cliente'} · {data_br(cab.iat[0, 1]) or 'sem data'} · "
@@ -14760,7 +15318,7 @@ def dialogo_documento_cruz() -> None:
             extras.append(
                 {
                     "data": nota.data,
-                    "evento": "Nota fiscal de saída",
+                    "evento": "NF-e de saída",
                     "detalhe": f"Nota {nota.nota or nota.codigo} · {nota.status or ''}".strip(),
                     "valor": float(nota.valor or 0),
                 }
@@ -14812,14 +15370,14 @@ def dialogo_documento_cruz() -> None:
             """,
             (codigo,),
         )
-        st.subheader(f"Nota fiscal de saída {codigo}")
+        st.subheader(f"NF-e de saída {codigo}")
         if cab.empty:
             st.info("Nota não encontrada.")
             return
         nota = texto_limpo(cab.iat[0, 4])
         orcamento = texto_limpo(cab.iat[0, 5])
         st.caption(
-            f"Nota {nota or 'sem número'} · {texto_limpo(cab.iat[0, 2]) or 'Sem cliente'} · "
+            f"NF-e {nota or 'sem número'} · {texto_limpo(cab.iat[0, 2]) or 'Sem cliente'} · "
             f"{data_br(cab.iat[0, 1]) or 'sem data'} · {texto_limpo(cab.iat[0, 6]) or 'sem status'} · "
             f"{texto_limpo(cab.iat[0, 7]) or 'sem vendedor'}"
         )
@@ -14901,7 +15459,7 @@ def dialogo_documento_cruz() -> None:
             """,
             (codigo,),
         )
-        st.subheader(f"Nota fiscal de entrada {codigo}")
+        st.subheader(f"NF-e de entrada {codigo}")
         if (cab.empty or int(cab.iat[0, 3] or 0) == 0) and oficial.empty:
             st.info("Nota de entrada não encontrada.")
             return
@@ -14910,7 +15468,7 @@ def dialogo_documento_cruz() -> None:
         if not oficial.empty:
             fornecedor = texto_limpo(oficial.iat[0, 1]) or fornecedor
             quando = oficial.iat[0, 0] or quando
-        st.caption(f"{fornecedor or 'Sem fornecedor'} · {data_br(quando) or 'sem data'}")
+        st.caption(f"NF-e {codigo} · {fornecedor or 'Sem fornecedor'} · {data_br(quando) or 'sem data'}")
         valor_nota = oficial.iat[0, 2] if not oficial.empty and oficial.iat[0, 2] is not None else (cab.iat[0, 4] if not cab.empty else 0)
         st.metric("Valor da nota", brl(valor_nota))
         pecas = query(
@@ -15038,6 +15596,7 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
             lista = query(
                 f"""
                 SELECT n.codigo AS codigo, n.data AS data, n.cliente AS pessoa, n.status AS situacao,
+                       n.nota AS nota_doc,
                        (SELECT COUNT(*) FROM next_venda_item v
                         WHERE TRIM(COALESCE(n.nota, '')) <> '' AND v.nota = n.nota) AS itens,
                        n.valor AS valor, n.protocolo, n.chave
@@ -15478,6 +16037,18 @@ def _mostrar_vinculos_caixa(historico: str, chave: str) -> None:
                 ", ".join(vinculos["os_next"]),
                 ", ".join(vinculos["os_oficina"]),
             )
+            textos_nota = []
+            for origem, mapa in (
+                (vinculos["pedido"], mapa_notas_pedido(vinculos["pedido"])),
+                (vinculos["orcamento"], mapa_notas_orcamento(vinculos["orcamento"])),
+                (vinculos["os_next"], mapa_notas_os_next(vinculos["os_next"])),
+                (vinculos["os_oficina"], mapa_notas_os_oficina(vinculos["os_oficina"])),
+            ):
+                for numero in origem:
+                    texto = mapa.get(_chave_numero(numero), "")
+                    if texto and texto not in textos_nota:
+                        textos_nota.append(texto)
+            mostrar_bloco_notas(" · ".join(textos_nota))
         if contas:
             st.markdown("**Contas**")
             with st.container(horizontal=True, gap="small"):
@@ -15569,14 +16140,14 @@ def tela_caixa(tipo: str) -> None:
         busca, inicio_col, fim_col = st.columns([2, 1, 1], vertical_alignment="bottom")
         texto = busca.text_input(
             "Pesquisar documentos",
-            placeholder="Histórico ou plano de contas",
+            placeholder="Histórico, nota fiscal ou plano de contas",
             key=f"busca_caixa_{tipo}",
             label_visibility="collapsed",
         )
         inicio = inicio_col.date_input("De", value=None, key=f"caixa_de_{tipo}", format="DD/MM/YYYY")
         fim = fim_col.date_input("Até", value=None, key=f"caixa_ate_{tipo}", format="DD/MM/YYYY")
     clausula, params_busca = _clausula_em_texto(
-        "concat_ws(' ', COALESCE(historico, ''), COALESCE(plano, ''))",
+        "concat_ws(' ', COALESCE(historico, ''), COALESCE(documento, ''), COALESCE(plano, ''))",
         texto,
     )
     where = f"tipo = '{tipo}'"
@@ -15631,6 +16202,10 @@ def tela_caixa(tipo: str) -> None:
                 "Abrir": ["Abrir"] * len(frame),
                 "Data": frame["data"].map(data_br),
                 "Documento": frame["documento"].map(lambda valor: texto_limpo(valor) or "—"),
+                "Notas": [
+                    " · ".join(f"NF-e {numero}" for numero in _numeros_nota_historico(texto_limpo(valor))) or "—"
+                    for valor in frame["historico"].tolist()
+                ],
                 "Histórico": frame["historico"].map(
                     lambda valor: (texto := texto_limpo(valor) or "—")[:180] + ("…" if len(texto_limpo(valor)) > 180 else "")
                 ),
@@ -17088,7 +17663,11 @@ def tela_servicos() -> None:
 def tela_os_abertas() -> None:
     st.subheader("Ordens em aberto")
     st.caption("Ordens cujo status ainda não é baixado. A última emissão exportada é de 06/09/2023.")
-    termo = st.text_input("Pesquisar ordem", placeholder="Número, cliente ou veículo", key="busca_os_aberta")
+    termo = st.text_input(
+        "Pesquisar ordem",
+        placeholder="Número, cliente, veículo ou nota fiscal",
+        key="busca_os_aberta",
+    )
     numero_os_exato = card_numero_exato(
         "Número exato da O.S. NeXT",
         "os_aberta_num",
@@ -17101,8 +17680,10 @@ def tela_os_abertas() -> None:
         params.append(numero_os_exato)
     if termo.strip():
         campos = ["codigo", "cliente", "veiculo", "funcionario"]
-        filtro += " AND (" + " OR ".join(comparar_busca(campo) for campo in campos) + ")"
+        miolo = [comparar_busca(campo) for campo in campos]
         params.extend([like(termo)] * len(campos))
+        anexar_busca_nota(miolo, params, termo, _sql_notas_os_next("next_os.codigo"))
+        filtro += " AND (" + " OR ".join(miolo) + ")"
     frame = query(
         f"""
         SELECT codigo, emissao, cliente, veiculo, funcionario, status, total
@@ -17115,10 +17696,15 @@ def tela_os_abertas() -> None:
         tuple(params),
     )
     st.session_state.nx_ids_os_aberta = frame["codigo"].map(lambda valor: texto_limpo(valor)).tolist()
+    mapa_notas_abertas = mapa_notas_os_next(st.session_state.nx_ids_os_aberta)
     visivel = pd.DataFrame(
         {
             "Abrir": ["Abrir"] * len(frame),
             "Número": frame["codigo"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Notas": [
+                mapa_notas_abertas.get(_chave_numero(valor), "") or "—"
+                for valor in frame["codigo"].tolist()
+            ],
             "Emissão": frame["emissao"].map(data_br),
             "Cliente": frame["cliente"].map(lambda valor: texto_limpo(valor) or "—"),
             "Veículo": frame["veiculo"].map(lambda valor: texto_limpo(valor) or "—"),
