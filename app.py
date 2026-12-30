@@ -719,6 +719,20 @@ def _juntar_rotulo_nota(texto: str, tipo: str, numero: str) -> str:
     return f"{texto} · {rotulo}" if texto else rotulo
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _numeros_nfe_emitidas() -> set[str]:
+    frame = query(
+        f"""
+        SELECT {_expr_nota("nota")} AS numero
+        FROM next_nf_saida
+        WHERE TRIM(COALESCE(nota, '')) <> ''
+        """
+    )
+    if frame.empty:
+        return set()
+    return {str(valor) for valor in frame["numero"].tolist() if str(valor or "").strip()}
+
+
 def serie_notas_lancamento(contas: pd.DataFrame, tipo: str) -> list[str]:
     if contas is None or contas.empty:
         return []
@@ -739,13 +753,23 @@ def serie_notas_lancamento(contas: pd.DataFrame, tipo: str) -> list[str]:
         return linhas
     pedidos = [numero_pedido_texto(valor) for valor in historicos]
     mapa = mapa_notas_pedido(pedidos)
+    emitidas = _numeros_nfe_emitidas()
     linhas = []
     for historico, duplicata, pedido in zip(historicos, duplicatas, pedidos, strict=True):
-        texto = mapa.get(_chave_numero(pedido), "")
+        pedido_num = _chave_numero(pedido)
+        texto = mapa.get(pedido_num, "")
         numero = _nota_duplicata(duplicata)
-        if numero and f"NF-e {numero}" not in texto and f"NFS-e {numero}" not in texto:
+        if (
+            numero
+            and numero != pedido_num
+            and numero in emitidas
+            and f"NF-e {numero}" not in texto
+            and f"NFS-e {numero}" not in texto
+        ):
             texto = _juntar_rotulo_nota(texto, "NF-e", numero)
         for extra in _numeros_nota_historico(texto_limpo(historico)):
+            if extra == pedido_num or extra not in emitidas:
+                continue
             if f"NF-e {extra}" not in texto and f"NFS-e {extra}" not in texto:
                 texto = _juntar_rotulo_nota(texto, "NF-e", extra)
         linhas.append(texto)
