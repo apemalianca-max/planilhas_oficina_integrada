@@ -4307,7 +4307,7 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
     st.session_state.os_grade_numeros = numeros
     st.session_state.os_grade_quitados = quitados
     st.session_state.os_grade_pedidos = pedidos
-    mapa_pedido_aberto = mapa_aberto_pedidos(pedidos)
+    mapa_pedido_aberto = mapa_total_pedidos(pedidos)
     mapa_os = mapa_aberto_os_oficina(["" if numero is None else str(numero) for numero in numeros])
     leve = len(contas) > LIMITE_GRADE_IMAGEM
     grupos_os = [
@@ -4381,7 +4381,7 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
         help="Abre a conferência das contas marcadas. A baixa só grava depois da confirmação.",
     )
     st.caption(
-        "O cartão da O.S. abre a ordem. O cartão do pedido abre o pedido de peças e o valor ainda em aberto. "
+        "O cartão da O.S. abre a ordem. O cartão do pedido abre o pedido de peças e mostra o total do pedido. "
         "O marcador aparece só na conta em aberto. "
         "Baixar selecionados abre a data e os juros antes de gravar. "
         "Baixar abre o pagamento, os juros, a multa, a observação e a impressão. "
@@ -4411,7 +4411,7 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
             else st.column_config.ImageColumn(
                 "Pedido",
                 width=176,
-                help="Clique para abrir o pedido de peças e o valor ainda em aberto.",
+                help="Clique para abrir o pedido de peças. O valor é o total do pedido.",
             )
         ),
         "Cliente": st.column_config.TextColumn("Cliente", width=160),
@@ -8606,19 +8606,7 @@ def _grupos_aberto(frame: pd.DataFrame, coluna: str) -> dict[str, list[dict]]:
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def _indice_aberto_pedidos() -> dict[str, float]:
-    frame = query(
-        f"""
-        SELECT id,
-               {_PEDIDO_NO_HISTORICO} AS pedido,
-               COALESCE(valor_liquido, 0) AS valor,
-               COALESCE(valor_pago, 0) AS valor_pago,
-               quitado
-        FROM next_lancamento
-        WHERE tipo = 'receber'
-          AND {_PEDIDO_NO_HISTORICO} <> ''
-        """
-    )
+def _indice_total_pedidos() -> dict[str, float]:
     totais = query(
         """
         SELECT codvenda, valor_total
@@ -8627,25 +8615,22 @@ def _indice_aberto_pedidos() -> dict[str, float]:
         """
     )
     total_por: dict[str, float] = {}
-    if not totais.empty:
-        for codigo, valor in zip(totais["codvenda"], totais["valor_total"], strict=True):
-            chave = _chave_numero(codigo)
-            numero = _numero_documento(valor)
-            if chave and numero:
-                total_por[chave] = numero
-    saida = {}
-    for chave, titulos in _grupos_aberto(frame, "pedido").items():
-        _, aberto = _pago_aberto_titulos(titulos, total_por.get(chave))
-        saida[chave] = aberto
-    return saida
+    if totais.empty:
+        return total_por
+    for codigo, valor in zip(totais["codvenda"], totais["valor_total"], strict=True):
+        chave = _chave_numero(codigo)
+        numero = _numero_documento(valor)
+        if chave and numero:
+            total_por[chave] = numero
+    return total_por
 
 
-def mapa_aberto_pedidos(numeros: list[str]) -> dict[str, float]:
+def mapa_total_pedidos(numeros: list[str]) -> dict[str, float]:
     chaves = _chaves_unicas(numeros)
     if not chaves:
         return {}
     garantir_pedido_detalhe()
-    completo = _indice_aberto_pedidos()
+    completo = _indice_total_pedidos()
     return {chave: completo[chave] for chave in chaves if chave in completo}
 
 
@@ -10480,7 +10465,7 @@ def dialogo_notas_cliente() -> None:
     st.session_state.nx_os_next_notas = os_next
     st.session_state.nx_os_oficina_notas = os_oficina
     st.session_state.nx_os_top_notas = os_top
-    pedidos_tela = com_aberto(pedidos, mapa_aberto_pedidos(pedidos), "PV")
+    pedidos_tela = com_aberto(pedidos, mapa_total_pedidos(pedidos), "PV")
     mapa_os = mapa_aberto_os_oficina(os_oficina)
     mostrar_aviso_os_top("notas")
     visivel = pd.DataFrame(
@@ -10628,7 +10613,7 @@ def listar_next_abertas(
         st.session_state[f"{chave_ids}_os_next"] = os_next
         st.session_state[f"{chave_ids}_os_oficina"] = os_oficina
         st.session_state[f"{chave_ids}_os_top"] = os_top
-    mapa_pedido = mapa_aberto_pedidos(pedidos)
+    mapa_pedido = mapa_total_pedidos(pedidos)
     mapa_os = mapa_aberto_os_oficina(os_oficina) if os_oficina else {}
     leve = len(contas) > LIMITE_GRADE_IMAGEM
     if leve:
@@ -10711,7 +10696,7 @@ def listar_next_abertas(
             leve,
             "Pedido",
             150,
-            "Clique para abrir o pedido e o valor ainda em aberto.",
+            "Clique para abrir o pedido. O valor é o total do pedido.",
             _clique_pedido(chave_pedido, chave_pedido_click),
             chave_pedido_click,
         ),
@@ -10809,7 +10794,7 @@ def listar_next_recentes(
     pedidos = [numero_pedido_texto(valor) for valor in contas["descricao"].tolist()]
     st.session_state.nx_pedidos_recentes = pedidos
     leve = len(contas) > LIMITE_GRADE_IMAGEM
-    mapa_pedido = mapa_aberto_pedidos(pedidos)
+    mapa_pedido = mapa_total_pedidos(pedidos)
     os_next: list[str] = []
     os_oficina: list[str] = []
     if mostrar_vinculo:
@@ -10871,7 +10856,7 @@ def listar_next_recentes(
             leve,
             "Pedido",
             150,
-            "Clique para abrir o pedido e o valor ainda em aberto.",
+            "Clique para abrir o pedido. O valor é o total do pedido.",
             click_pedido_recentes,
             "nx_click_pedido_recentes",
         ),
@@ -12390,7 +12375,7 @@ def painel_contas_next() -> None:
         st.session_state.nx_modo_lancamento = ["ver" if flag else "baixar" for flag in quitado_flag]
         st.session_state.nx_pedidos_lancamento = pedidos
         leve = len(frame) > LIMITE_GRADE_IMAGEM
-        mapa_pedido = mapa_aberto_pedidos(pedidos)
+        mapa_pedido = mapa_total_pedidos(pedidos)
         altura_card = 0
         if tipo == "receber":
             os_next, os_oficina, os_top = rotulos_os_pedido(pedidos)
@@ -12491,7 +12476,7 @@ def painel_contas_next() -> None:
             "Valor da Baixa é o valor pago neste painel. "
             + (
                 "Valor da parcela é o valor desta duplicata, sem somar as outras parcelas do pedido. "
-                "O cartão do pedido mostra o que ainda está em aberto no pedido. "
+                "O cartão do pedido mostra o total do pedido. "
                 if tipo == "receber"
                 else "Valor total da dívida é o saldo em aberto deste documento. "
             )
@@ -12538,7 +12523,7 @@ def painel_contas_next() -> None:
                     leve,
                     "Pedido",
                     150,
-                    "Clique para abrir o pedido e o valor ainda em aberto.",
+                    "Clique para abrir o pedido. O valor é o total do pedido.",
                     click_pedido_lancamento,
                     "nx_click_pedido_grade",
                 ),
