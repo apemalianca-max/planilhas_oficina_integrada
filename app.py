@@ -8922,24 +8922,6 @@ def coluna_os_botao(chave: str):
     )
 
 
-def _total_divida_linha(
-    quitado: bool,
-    saldo_documento: float,
-    pedido: str,
-    os_oficina: str,
-    mapa_pedido: dict[str, float],
-    mapa_os: dict[str, float],
-) -> float:
-    if quitado:
-        return 0.0
-    saldo = round(max(0.0, float(saldo_documento)), 2)
-    pedido_aberto = _soma_em_aberto(pedido, mapa_pedido)
-    os_aberto = _soma_em_aberto(os_oficina, mapa_os)
-    if pedido_aberto > 0.004 or os_aberto > 0.004:
-        return max(saldo, round(pedido_aberto + os_aberto, 2))
-    return saldo
-
-
 def coluna_rotulo(titulo: str, largura, ajuda: str):
     return st.column_config.ImageColumn(titulo, width=largura, help=ajuda)
 
@@ -9118,16 +9100,6 @@ def _despachar_clique_grade(
 
 def rotulo_os(numeros: list[str]) -> list[str]:
     return [rotulo_numero_aberto(numero, {}, "O.S.") for numero in numeros]
-
-
-def _soma_em_aberto(texto: str, mapa: dict[str, float]) -> float:
-    total = 0.0
-    for parte in str(texto or "").split(","):
-        numero = _chave_numero(parte)
-        if not numero:
-            continue
-        total = round(total + float(mapa.get(numero, 0.0)), 2)
-    return total
 
 
 def abrir_os_next_painel(numero: str) -> None:
@@ -12451,31 +12423,15 @@ def painel_contas_next() -> None:
             else:
                 pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
             os_tela = []
+        saldos_parcela = [
+            0.0 if flag else round(max(0.0, float(valor) - float(recebido)), 2)
+            for flag, valor, recebido in zip(quitado_flag, divida.tolist(), pago.tolist(), strict=True)
+        ]
         if tipo == "receber":
-            totais_divida = [
-                _total_divida_linha(
-                    bool(flag),
-                    round(max(0.0, float(valor) - float(recebido)), 2),
-                    pedido,
-                    oficina,
-                    mapa_pedido,
-                    mapa_oficina,
-                )
-                for flag, valor, recebido, pedido, oficina in zip(
-                    quitado_flag,
-                    divida.tolist(),
-                    pago.tolist(),
-                    pedidos,
-                    os_oficina,
-                    strict=True,
-                )
-            ]
+            valores_parcela = [round(float(valor), 2) for valor in divida.tolist()]
         else:
-            totais_divida = [
-                0.0 if flag else round(max(0.0, float(valor) - float(recebido)), 2)
-                for flag, valor, recebido in zip(quitado_flag, divida.tolist(), pago.tolist(), strict=True)
-            ]
-        serie_total = pd.Series(totais_divida, index=divida.index)
+            valores_parcela = saldos_parcela
+        serie_total = pd.Series(saldos_parcela, index=divida.index)
         vencido_valor = float(serie_total[mascara_vencido].sum()) if len(serie_total) else 0.0
         aberto_valor = float(serie_total[~mascara_vencido].sum()) if len(serie_total) else 0.0
         titulo_busca, total_vencido, total_aberto = st.columns([2.2, 1.5, 1.7], vertical_alignment="center")
@@ -12514,7 +12470,8 @@ def painel_contas_next() -> None:
                 else None
                 for chaves in st.session_state.nx_os_aberta_lancamento
             ]
-        grade["Valor total da dívida"] = totais_divida
+        nome_valor = "Valor da parcela" if tipo == "receber" else "Valor total da dívida"
+        grade[nome_valor] = valores_parcela
         if tipo == "receber":
             marcados = {int(valor) for valor in (st.session_state.get("nx_lote_marcados") or [])}
             grade["Marcar"] = [
@@ -12532,9 +12489,13 @@ def painel_contas_next() -> None:
         st.caption(
             "Observação é o texto de dscobservacoes, ao lado do histórico. "
             "Valor da Baixa é o valor pago neste painel. "
-            "Valor total da dívida é o pedido em aberto mais a O.S. em aberto. "
-            "Se o documento já reúne os dois, a O.S. não entra outra vez. "
-            "Data pagto. é a data em que o documento foi pago. "
+            + (
+                "Valor da parcela é o valor desta duplicata, sem somar as outras parcelas do pedido. "
+                "O cartão do pedido mostra o que ainda está em aberto no pedido. "
+                if tipo == "receber"
+                else "Valor total da dívida é o saldo em aberto deste documento. "
+            )
+            + "Data pagto. é a data em que o documento foi pago. "
             "Baixar abre juros, multa e o pagamento. Ver documento abre a ficha do que já foi baixado."
             + (
                 " O marcador da conta e o da O.S. aparecem só quando estão em aberto. "
@@ -12549,7 +12510,7 @@ def painel_contas_next() -> None:
             tabela = pintar_dias_vencidos(
                 tabela,
                 "Dias vencidos",
-                {"Pedido", "O.S.", "Valor total da dívida", "Documento", "Excluir", "Marcar", "Marcar O.S."},
+                {"Pedido", "O.S.", nome_valor, "Documento", "Excluir", "Marcar", "Marcar O.S."},
                 VERMELHO,
             )
         chave_grade = f"nx_grade_lancamento_{tipo}"
@@ -12600,11 +12561,15 @@ def painel_contas_next() -> None:
                     width=70,
                     help="Marca este documento em aberto para a baixa em lote.",
                 ),
-                "Valor total da dívida": st.column_config.NumberColumn(
-                    "Valor total da dívida",
+                nome_valor: st.column_config.NumberColumn(
+                    nome_valor,
                     format="R$ %.2f",
                     width=110,
-                    help="Pedido em aberto mais O.S. em aberto. O documento que já contém os dois não soma a O.S. de novo.",
+                    help=(
+                        "Valor desta parcela."
+                        if tipo == "receber"
+                        else "Saldo em aberto deste documento."
+                    ),
                 ),
                 "Documento": st.column_config.ButtonColumn(
                     "Documento",
