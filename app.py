@@ -5849,8 +5849,8 @@ def restaurar_pagina() -> None:
 
 
 def publicar_pagina() -> None:
-    if _param_url("painel") == "reposicao":
-        return
+    if "painel" in st.query_params:
+        del st.query_params["painel"]
     os_aberta = st.session_state.get("fin_os_aberta")
     if os_aberta is None:
         os_aberta = st.session_state.get("fin_os_perguntar")
@@ -6805,7 +6805,6 @@ def tela_acesso() -> None:
                 st.session_state.usuario = usuario
                 abrir_sessao_duravel(usuario)
                 st.rerun()
-            atalho_reposicao_login()
             return
         st.subheader("Entrar")
         with st.form("login"):
@@ -6827,7 +6826,6 @@ def tela_acesso() -> None:
             st.session_state.usuario = usuario
             abrir_sessao_duravel(usuario)
             st.rerun()
-        atalho_reposicao_login()
 
 
 def tela_trocar_senha() -> None:
@@ -7178,8 +7176,6 @@ def tela_modulos() -> None:
             st.session_state.modulo = "pv"
             registrar_log("Acesso", f"Acessou o módulo {MODULO_PV}.", modulo=MODULO_PV)
             st.rerun()
-        if st.button("Reposição  \nPEÇAS", key="mod_pedidos", type="primary", wrap=True):
-            abrir_painel_pedidos()
         if st.button("Sair", key="sair_modulos"):
             encerrar_sessao()
     publicar_pagina()
@@ -7526,8 +7522,6 @@ def cabecalho_modulo() -> None:
     with titulo:
         st.title(TITULO)
     with sair:
-        if st.button("Pedidos", width="stretch", key="topo_pedidos"):
-            abrir_painel_pedidos()
         if st.button("Menu", width="stretch", key="voltar_menu"):
             st.session_state.modulo = None
             st.rerun()
@@ -7543,8 +7537,6 @@ def lateral_modulo(usuario: dict, texto: str, legenda: str | None = None) -> Non
         if usuario["administrador"]:
             st.caption("Administrador")
         st.write(texto)
-        if st.button("Pedidos", width="stretch", key="menu_pedidos"):
-            abrir_painel_pedidos()
         if st.button("Sair", width="stretch", key="sair_menu"):
             encerrar_sessao()
         if st.button("Atualizar dados", width="stretch", key="atualizar_dados"):
@@ -14250,7 +14242,7 @@ def _sql_lateral_produto(alias: str = "v") -> str:
 
 def _pecas_pedido(codigo: str) -> pd.DataFrame:
     chave = _chave_numero(codigo)
-    return query(
+    pecas = query(
         f"""
         SELECT v.produto, v.unidade, v.quantidade, v.preco, v.marca, v.grupo,
                v.cod_original, v.cod_fabricante, v.nota, v.data, v.cliente,
@@ -14268,6 +14260,153 @@ def _pecas_pedido(codigo: str) -> pd.DataFrame:
         """,
         (chave,),
     )
+    return _completar_pecas_orcamento(chave, pecas)
+
+
+def _numero_linha(valor) -> float:
+    if valor is None:
+        return 0.0
+    try:
+        if pd.isna(valor):
+            return 0.0
+    except TypeError:
+        pass
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _chaves_peca(codigo, fabricante, original, descricao) -> set[str]:
+    chaves = set()
+    for valor in (codigo, fabricante, original):
+        texto = texto_limpo(valor)
+        if not texto:
+            continue
+        chaves.add(texto.casefold())
+        if texto.isdigit():
+            chaves.add(str(int(texto)))
+    nome = re.sub(r"[^a-z0-9]+", "", sem_acento(texto_limpo(descricao)).casefold())
+    if len(nome) >= 8:
+        chaves.add("n:" + nome)
+    return chaves
+
+
+def _completar_pecas_orcamento(chave: str, pecas: pd.DataFrame) -> pd.DataFrame:
+    """A carga de vendas às vezes traz só o óleo. O orçamento vinculado tem os filtros."""
+    detalhe = detalhe_do_pedido(chave)
+    orcamento = _chave_numero(detalhe.get("codorcamento"))
+    total = detalhe.get("valor_total")
+    if not orcamento or total is None or pd.isna(total):
+        return pecas
+    total = round(float(total), 2)
+    itens = query(
+        """
+        SELECT i.codproduto, i.quantidade, i.preco, i.desconto,
+               p.descricao, p.unidade, p.marca, p.grupo, p.cod_original, p.cod_fabricante,
+               p.local_estoque, p.estoque, p.preco_compra
+        FROM next_orcamento_item i
+        LEFT JOIN next_produto p ON p.codigo = i.codproduto
+        WHERE ltrim(trim(COALESCE(i.codorcamento, '')), '0') = ?
+        ORDER BY i.id
+        """,
+        (orcamento,),
+    )
+    if itens.empty:
+        return pecas
+    vendas = []
+    venda_soma = 0.0
+    for item in pecas.itertuples(index=False):
+        qtd = _numero_linha(item.quantidade)
+        preco = _numero_linha(item.preco)
+        venda_soma += qtd * preco
+        vendas.append(
+            {
+                "chaves": _chaves_peca(
+                    item.codigo_produto,
+                    item.cod_fabricante,
+                    item.cod_original,
+                    texto_limpo(item.produto) or texto_limpo(item.descricao_produto),
+                ),
+                "qtd": round(qtd, 3),
+                "preco": round(preco, 2),
+                "usado": False,
+            }
+        )
+    venda_soma = round(venda_soma, 2)
+    if abs(venda_soma - total) <= 0.05:
+        return pecas
+    faltantes = []
+    falta = 0.0
+    for item in itens.itertuples(index=False):
+        qtd = _numero_linha(item.quantidade)
+        preco = _numero_linha(item.preco)
+        desconto = _numero_linha(item.desconto)
+        valor = round(qtd * preco - desconto, 2)
+        chaves = _chaves_peca(item.codproduto, item.cod_fabricante, item.cod_original, item.descricao)
+        casou = False
+        for venda in vendas:
+            if venda["usado"]:
+                continue
+            if abs(venda["qtd"] - round(qtd, 3)) > 0.001 or abs(venda["preco"] - round(preco, 2)) > 0.02:
+                continue
+            if chaves & venda["chaves"]:
+                venda["usado"] = True
+                casou = True
+                break
+        if casou:
+            continue
+        falta = round(falta + valor, 2)
+        faltantes.append(item)
+    if not faltantes or abs(venda_soma + falta - total) > 0.05:
+        return pecas
+    modelo = pecas.iloc[0].to_dict() if not pecas.empty else {}
+    if not modelo:
+        cab = query(
+            """
+            SELECT cliente, condicao_pagto, status
+            FROM next_orcamento
+            WHERE ltrim(trim(COALESCE(numero, '')), '0') = ?
+            LIMIT 1
+            """,
+            (orcamento,),
+        )
+        if not cab.empty:
+            modelo = {
+                "cliente": cab.iat[0, 0],
+                "condicao": cab.iat[0, 1],
+                "status": cab.iat[0, 2],
+                "data": detalhe.get("data"),
+                "nota": detalhe.get("nota_fiscal"),
+                "vendedor": None,
+            }
+    linhas = []
+    for item in faltantes:
+        linha = dict(modelo)
+        descricao = texto_limpo(item.descricao)
+        linha.update(
+            {
+                "produto": descricao,
+                "unidade": texto_limpo(item.unidade),
+                "quantidade": _numero_linha(item.quantidade),
+                "preco": _numero_linha(item.preco),
+                "marca": texto_limpo(item.marca),
+                "grupo": texto_limpo(item.grupo),
+                "cod_original": texto_limpo(item.cod_original),
+                "cod_fabricante": texto_limpo(item.cod_fabricante),
+                "codigo_produto": texto_limpo(item.codproduto),
+                "descricao_produto": descricao,
+                "descricao_original": descricao,
+                "estoque": item.estoque,
+                "local_estoque": texto_limpo(item.local_estoque),
+                "preco_compra": item.preco_compra,
+            }
+        )
+        linhas.append(linha)
+    extra = pd.DataFrame(linhas)
+    completo = extra if pecas.empty else pd.concat([pecas, extra], ignore_index=True)
+    completo.attrs["pecas_do_orcamento"] = True
+    return completo
 
 
 def _grade_produtos_pedido(pecas: pd.DataFrame) -> tuple[pd.DataFrame, float, bool]:
@@ -14762,6 +14901,11 @@ def ficha_pedido(codigo: str) -> None:
             st.rerun()
     st.session_state.nx_editavel = False
     painel_do_cliente(cliente, f"ped_{chave}")
+    if pecas.attrs.get("pecas_do_orcamento"):
+        st.caption(
+            "A carga de vendas deste pedido não trouxe todas as peças. "
+            "Os itens que faltavam foram completados pelo orçamento vinculado, que fecha o total."
+        )
     grade, custo, tem_custo = _grade_produtos_pedido(pecas)
     total_produtos = round(float(grade["Valor"].sum()), 2) if not grade.empty else 0.0
     produtos, servicos = st.tabs(["Dados dos produtos", "Dados de serviços"])
@@ -17960,9 +18104,6 @@ def main() -> None:
         layout="wide",
     )
     esconder_gerenciar()
-    if pedido_reposicao_aberto():
-        tela_reposicao_estoque()
-        return
     try:
         with engine().connect() as conn:
             conn.execute(text("SELECT 1"))
@@ -17996,9 +18137,6 @@ def main() -> None:
     pulso_presenca()
     if st.session_state.usuario.get("trocar_senha"):
         tela_trocar_senha()
-        return
-    if st.session_state.get("ver_pedidos"):
-        tela_reposicao_estoque(interno=True)
         return
     usuario = st.session_state.usuario
     modulo = st.session_state.get("modulo")
