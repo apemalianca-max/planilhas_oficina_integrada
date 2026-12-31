@@ -16,7 +16,7 @@ try:
     from urllib.parse import quote, urlsplit
     import pandas as pd
     from sqlalchemy import create_engine, text
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
     # (Pode colar o resto do seu código original logo abaixo disto)
 
@@ -352,18 +352,20 @@ def estilo_responsivo() -> None:
 
 ABA_GERAL = "Visão geral"
 ABA_OS = "Ordens de Serviço"
+ABA_DOSSIE = "Dossiê Completo por Placa"
 ABA_FIN = "Financeiro"
 ABA_CLI = "Clientes"
 ABA_NF = "Notas Fiscais (NFS-e)"
 ABA_USUARIOS = "Usuários"
 ABA_LOG = "Log"
 ABA_CRUZ = "Cruzamento"
-ABAS = [ABA_GERAL, ABA_OS, ABA_FIN, ABA_CLI, ABA_NF]
+ABAS = [ABA_GERAL, ABA_OS, ABA_DOSSIE, ABA_FIN, ABA_CLI, ABA_NF]
 ABA_RECEBER = "Contas a receber"
 ABA_PAGAR = "Contas a pagar"
 CHAVES_MENU = {
     ABA_GERAL: "nav_visao",
     ABA_OS: "nav_os",
+    ABA_DOSSIE: "nav_dossie",
     ABA_FIN: "nav_financeiro",
     ABA_CLI: "nav_clientes",
     ABA_NF: "nav_notas",
@@ -1799,6 +1801,281 @@ def _where_busca_os_oficina(termo: str) -> tuple[str, list]:
     if not blocos:
         return "", []
     return " AND " + " AND ".join(blocos), params
+
+
+def normalizar_placa(placa: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(placa or "").upper())
+
+
+def gerar_pdf_dossie_placa(
+    placa: str,
+    historico: pd.DataFrame,
+    faturamento: float,
+) -> bytes:
+    from io import BytesIO
+
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    saida = BytesIO()
+    documento = SimpleDocTemplate(
+        saida,
+        pagesize=landscape(A4),
+        leftMargin=8 * mm,
+        rightMargin=8 * mm,
+        topMargin=10 * mm,
+        bottomMargin=10 * mm,
+    )
+    estilos = getSampleStyleSheet()
+    celula = estilos["BodyText"]
+    celula.fontSize = 6.5
+    celula.leading = 8
+    datas_validas = historico["data_os"].dropna()
+    ultima_visita = data_br(datas_validas.iloc[-1]) if not datas_validas.empty else "Sem data"
+    deltas = pd.to_numeric(historico["delta_km"], errors="coerce")
+    deltas_validos = deltas[deltas >= 0]
+    media_km = texto_km(deltas_validos.mean()) if not deltas_validos.empty else "Sem dados"
+    elementos = [
+        Paragraph(f"Dossiê completo por placa — {html.escape(placa)}", estilos["Title"]),
+        Spacer(1, 4 * mm),
+        Paragraph(
+            f"Total de OS: {len(historico)} | Faturamento acumulado: "
+            f"{brl(faturamento)} | Última visita: {ultima_visita} | "
+            f"Último KM: {texto_km(historico.iloc[-1]['km_atual'])} | "
+            f"Média entre passagens: {media_km} | "
+            f"Gerado em: {date.today().strftime('%d/%m/%Y')}",
+            estilos["BodyText"],
+        ),
+        Spacer(1, 4 * mm),
+    ]
+    cabecalho = [
+        "OS",
+        "Data",
+        "Cliente",
+        "Veículo",
+        "KM anterior",
+        "KM atual",
+        "Delta KM",
+        "Dias",
+        "Valor OS",
+        "Acumulado",
+        "Serviços",
+        "Alerta KM",
+    ]
+    linhas = [cabecalho]
+
+    def paragrafo(valor: str) -> Paragraph:
+        texto = html.escape(valor).replace("\n", "<br/>")
+        return Paragraph(texto, celula)
+
+    for _, linha in historico.iterrows():
+        linhas.append(
+            [
+                paragrafo(str(linha["id_os"])),
+                paragrafo(data_br(linha["data_os"]) or "Sem data"),
+                paragrafo(texto_limpo(linha["nome_cliente"]) or "Sem cliente"),
+                paragrafo(texto_limpo(linha["veiculo"]) or "Sem veículo"),
+                paragrafo(texto_km(linha["km_anterior"])),
+                paragrafo(texto_km(linha["km_atual"])),
+                paragrafo(texto_km(linha["delta_km"])),
+                paragrafo(inteiro(linha["dias_desde_anterior"])),
+                paragrafo(brl(linha["valor_os"])),
+                paragrafo(brl(linha["valor_acumulado"])),
+                paragrafo(texto_limpo(linha["servicos"]) or "Sem serviços descritos"),
+                paragrafo(texto_limpo(linha["alerta_km"])),
+            ]
+        )
+    tabela = Table(
+        linhas,
+        repeatRows=1,
+        colWidths=[
+            12 * mm,
+            19 * mm,
+            27 * mm,
+            24 * mm,
+            17 * mm,
+            17 * mm,
+            17 * mm,
+            11 * mm,
+            21 * mm,
+            23 * mm,
+            63 * mm,
+            23 * mm,
+        ],
+        hAlign="LEFT",
+    )
+    tabela.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#16324f")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, 0), 6.5),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#c5d7ce")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f6f4")]),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    elementos.append(tabela)
+    documento.build(elementos)
+    return saida.getvalue()
+
+
+def aba_dossie_placa() -> None:
+    st.subheader(ABA_DOSSIE)
+    with st.form("busca_dossie_placa", border=True):
+        st.text_input(
+            "Placa",
+            key="entrada_dossie_placa",
+            placeholder="Ex.: ABC-1234 ou ABC1D23",
+            help="A busca ignora hífen, espaços e diferenças entre maiúsculas e minúsculas.",
+        )
+        buscar = st.form_submit_button("Buscar placa", type="primary")
+    if buscar:
+        st.session_state.dossie_placa_busca = normalizar_placa(
+            st.session_state.get("entrada_dossie_placa", "")
+        )
+
+    placa = str(st.session_state.get("dossie_placa_busca") or "")
+    if not placa:
+        st.info("Digite uma placa e clique em Buscar placa para consultar o histórico.")
+        return
+
+    try:
+        historico = query(
+            """
+            SELECT id_os, placa_normalizada, nome_cliente, veiculo, data_os,
+                   data_anterior, km_anterior, delta_km, km_atual, dias_desde_anterior,
+                   valor_os, valor_acumulado, servicos, alerta_km
+            FROM dossie_placa_historico
+            WHERE placa_normalizada = ?
+            ORDER BY data_os NULLS FIRST, id_os
+            """,
+            (placa,),
+        )
+    except SQLAlchemyError as erro:
+        st.error(
+            "Não foi possível carregar o dossiê. Confira se o SQL "
+            "sql/dossie_placa.sql já foi executado no Supabase."
+        )
+        st.exception(erro)
+        return
+
+    if historico.empty:
+        st.info(f"Nenhuma ordem de serviço encontrada para a placa {placa}.")
+        return
+
+    faturamento = float(pd.to_numeric(historico["valor_os"], errors="coerce").fillna(0).sum())
+    ultima = historico.iloc[-1]
+    datas_validas = historico["data_os"].dropna()
+    ultima_visita = data_br(datas_validas.iloc[-1]) if not datas_validas.empty else "Sem data"
+    deltas = pd.to_numeric(historico["delta_km"], errors="coerce")
+    deltas_validos = deltas[deltas >= 0]
+    media_km = (
+        texto_km(deltas_validos.mean())
+        if not deltas_validos.empty
+        else "Sem dados"
+    )
+    km_ultimo = texto_km(ultima["km_atual"])
+    with st.container(horizontal=True):
+        st.metric("Total de OS", inteiro(len(historico)), border=True)
+        st.metric("Faturamento acumulado", brl(faturamento), border=True)
+        st.metric("Última visita", ultima_visita, border=True)
+        st.metric("Último KM", km_ultimo, border=True)
+        st.metric("Média de KM entre passagens", media_km, border=True)
+    st.caption("A média considera apenas intervalos com KM válido e sem regressão do hodômetro.")
+
+    rotulos = {
+        "id_os": "Número da OS",
+        "data_os": "Data atual",
+        "data_anterior": "Data anterior",
+        "nome_cliente": "Cliente",
+        "veiculo": "Veículo",
+        "km_anterior": "KM anterior",
+        "km_atual": "KM atual",
+        "delta_km": "Delta KM",
+        "dias_desde_anterior": "Dias desde a passagem anterior",
+        "valor_os": "Valor da OS",
+        "valor_acumulado": "Faturamento acumulado",
+        "servicos": "Serviços e itens",
+        "alerta_km": "Alerta de KM",
+    }
+    exportacao = historico.rename(columns=rotulos).copy()
+    exportacao.insert(0, "Placa", placa)
+    exibicao = pd.DataFrame(
+        {
+            "Número da OS": historico["id_os"].map(lambda valor: inteiro(valor)),
+            "Data atual": historico["data_os"].map(lambda valor: data_br(valor) or "Sem data"),
+            "Data anterior": historico["data_anterior"].map(
+                lambda valor: data_br(valor) or "—"
+            ),
+            "Cliente": historico["nome_cliente"].map(lambda valor: texto_limpo(valor) or "—"),
+            "Veículo": historico["veiculo"].map(lambda valor: texto_limpo(valor) or "—"),
+            "KM anterior": historico["km_anterior"].map(texto_km),
+            "KM atual": historico["km_atual"].map(texto_km),
+            "Delta KM": historico["delta_km"].map(texto_km),
+            "Dias desde a passagem anterior": historico["dias_desde_anterior"].map(
+                lambda valor: inteiro(valor) if pd.notna(valor) else "—"
+            ),
+            "Valor da OS": historico["valor_os"].map(brl),
+            "Faturamento acumulado": historico["valor_acumulado"].map(brl),
+            "Serviços e itens": historico["servicos"].map(
+                lambda valor: texto_limpo(valor) or "Sem serviços descritos"
+            ),
+            "Alerta de KM": historico["alerta_km"],
+        }
+    )
+
+    def destacar_alertas(linha):
+        alerta = str(linha["Alerta de KM"])
+        tinta = (
+            "background-color: #ffe4cc; color: #7c2d12; font-weight: 700"
+            if alerta in {"KM ausente", "Regressão do hodômetro"}
+            else ""
+        )
+        return [tinta] * len(linha)
+
+    mostrar_planilha(
+        exibicao.style.apply(destacar_alertas, axis=1),
+        width="stretch",
+        hide_index=True,
+        column_config=column_config(list(exibicao.columns)),
+        alt=f"Histórico cronológico de ordens de serviço da placa {placa}",
+    )
+    if len(historico) == 1:
+        st.info("Esta placa tem apenas uma OS; ainda não há intervalo para calcular a média de KM.")
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.download_button(
+            "Baixar CSV",
+            data=exportacao.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"dossie-{placa}.csv",
+            mime="text/csv",
+            key="download_dossie_csv",
+        )
+        st.download_button(
+            "Baixar JSON",
+            data=exportacao.to_json(
+                orient="records", date_format="iso", force_ascii=False, indent=2
+            ).encode("utf-8"),
+            file_name=f"dossie-{placa}.json",
+            mime="application/json",
+            key="download_dossie_json",
+        )
+        st.download_button(
+            "Baixar PDF",
+            data=gerar_pdf_dossie_placa(placa, historico, faturamento),
+            file_name=f"dossie-{placa}.pdf",
+            mime="application/pdf",
+            key="download_dossie_pdf",
+        )
 
 
 def aba_os() -> None:
@@ -18527,6 +18804,8 @@ def main() -> None:
     aba = st.session_state.aba
     if aba == ABA_OS:
         aba_os()
+    elif aba == ABA_DOSSIE:
+        aba_dossie_placa()
     elif aba == ABA_FIN:
         aba_financeiro()
     elif aba == ABA_CLI:
