@@ -82,6 +82,189 @@ def estilo_login() -> None:
         """
     )
 
+
+def estilo_responsivo() -> None:
+    st.html(
+        """
+        <style>
+        @media (max-width: 768px) {
+          html, body {
+            overflow-x: hidden;
+          }
+          [data-testid="stAppViewContainer"],
+          [data-testid="stMain"],
+          [data-testid="stMainBlockContainer"] {
+            max-width: 100vw;
+            overflow-x: hidden;
+          }
+          [data-testid="stMainBlockContainer"] {
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+          }
+          [data-testid="stMain"] h1 {
+            font-size: 1.35rem !important;
+            line-height: 1.25 !important;
+            text-wrap: balance;
+          }
+          [data-testid="stMain"] h2 {
+            font-size: 1.12rem !important;
+            line-height: 1.3 !important;
+          }
+          [data-testid="stMain"] h3 {
+            font-size: 1rem !important;
+          }
+          [data-testid="stMetricValue"] {
+            font-size: 1.25rem !important;
+          }
+          [data-testid="stImage"] img {
+            max-width: 100% !important;
+            height: auto !important;
+          }
+          [data-testid="stHorizontalBlock"],
+          [data-testid="stColumn"],
+          [data-testid="stVerticalBlock"] {
+            min-width: 0 !important;
+            max-width: 100% !important;
+          }
+          [data-testid="stHorizontalBlock"] {
+            flex-direction: column !important;
+            align-items: stretch !important;
+          }
+          [data-testid="stHorizontalBlock"] > div {
+            width: 100% !important;
+            flex: 1 1 auto !important;
+          }
+          button, [data-testid="stButton"] button, [data-testid="stFormSubmitButton"] button,
+          [data-testid="stDownloadButton"] button, [data-testid="stLinkButton"] a,
+          [data-testid="stPopover"] > button, [data-baseweb="button"] {
+            min-height: 44px !important;
+            min-width: 44px;
+          }
+          input, textarea, select, [data-baseweb="input"] input, [data-baseweb="textarea"] textarea {
+            font-size: 16px !important;
+          }
+          [data-testid="stTextInput"] input,
+          [data-testid="stNumberInput"] input,
+          [data-testid="stDateInput"] input,
+          [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+          [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+            min-height: 44px !important;
+          }
+          [data-testid="stCheckbox"] label,
+          [data-testid="stRadio"] label {
+            min-height: 44px;
+            display: flex;
+            align-items: center;
+          }
+          [data-testid="stDataFrame"],
+          [data-testid="stDataFrameResizable"],
+          [data-testid="stDataEditor"] {
+            width: 100% !important;
+            max-width: 100% !important;
+          }
+          [data-testid="stDialog"] {
+            align-items: flex-end;
+          }
+          [data-testid="stDialog"] > div,
+          [role="dialog"] {
+            width: calc(100vw - 0.75rem) !important;
+            max-width: calc(100vw - 0.75rem) !important;
+            max-height: calc(100dvh - 0.75rem) !important;
+            margin: 0.35rem auto !important;
+            overflow: auto !important;
+          }
+          [data-testid="stSidebar"] button {
+            min-height: 44px !important;
+          }
+          [data-testid="stSidebarCollapsedControl"] button,
+          [data-testid="stExpandSidebarButton"] button {
+            width: 44px !important;
+            height: 44px !important;
+            min-height: 44px !important;
+          }
+          .st-key-menu_modulos [data-testid="stHorizontalBlock"],
+          .st-key-menu_next [data-testid="stHorizontalBlock"],
+          .st-key-menu_navegacao [data-testid="stHorizontalBlock"] {
+            flex-direction: row !important;
+          }
+          .st-key-menu_modulos,
+          .st-key-menu_modulos [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important;
+            width: 100% !important;
+          }
+          .st-key-menu_modulos [data-testid="stElementContainer"] {
+            flex: 1 1 100% !important;
+            width: 100% !important;
+          }
+          .st-key-menu_modulos button {
+            min-width: 0 !important;
+            width: 100% !important;
+            min-height: 48px !important;
+          }
+          .st-key-menu_next {
+            max-width: 100%;
+            overflow: visible;
+            position: sticky;
+            top: 0.25rem;
+          }
+          .st-key-menu_next [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important;
+            justify-content: flex-start !important;
+            row-gap: 0.4rem !important;
+          }
+          .st-key-menu_next [data-testid="stHorizontalBlock"] > div {
+            width: auto !important;
+            flex: 0 0 auto !important;
+          }
+          .st-key-menu_next button {
+            min-height: 44px !important;
+          }
+          [data-testid="stMain"]:has(.st-key-menu_navegacao) [data-testid="stMainBlockContainer"] {
+            padding-bottom: calc(5.6rem + env(safe-area-inset-bottom)) !important;
+          }
+          .st-key-menu_navegacao {
+            position: fixed !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            top: auto !important;
+            z-index: 1000;
+            width: 100% !important;
+            max-width: 100vw;
+            margin: 0 !important;
+            padding: 0.35rem 0.45rem calc(0.35rem + env(safe-area-inset-bottom)) !important;
+            background: #f3f6f4 !important;
+            border-top: 1px solid #c5d7ce;
+            box-shadow: 0 -8px 22px rgba(18, 53, 44, 0.16);
+            overflow-x: auto;
+            overflow-y: hidden;
+            -webkit-overflow-scrolling: touch;
+          }
+          .st-key-menu_navegacao [data-testid="stHorizontalBlock"] {
+            flex-wrap: nowrap !important;
+            justify-content: flex-start !important;
+            width: max-content !important;
+            min-width: 100%;
+            gap: 0.4rem !important;
+          }
+          .st-key-menu_navegacao [data-testid="stHorizontalBlock"] > div {
+            width: auto !important;
+            flex: 0 0 auto !important;
+          }
+          .st-key-menu_navegacao button {
+            min-height: 44px !important;
+            white-space: nowrap !important;
+            padding: 0.4rem 0.85rem !important;
+            font-size: 0.86rem !important;
+          }
+          .st-key-menu_navegacao button:hover {
+            transform: none !important;
+          }
+        }
+        </style>
+        """
+    )
+
 ABA_GERAL = "Visão geral"
 ABA_OS = "Ordens de Serviço"
 ABA_FIN = "Financeiro"
@@ -18120,7 +18303,9 @@ def main() -> None:
         page_title=TITULO,
         page_icon=str(LOGO),
         layout="wide",
+        initial_sidebar_state="auto",
     )
+    estilo_responsivo()
     esconder_gerenciar()
     try:
         with engine().connect() as conn:
