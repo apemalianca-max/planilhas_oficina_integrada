@@ -240,6 +240,115 @@ def estilo_responsivo() -> None:
         </style>
         """
     )
+    st.html(
+        """
+        <script>
+        (function () {
+          if (window.__traduzirPainel) window.__traduzirPainel.disconnect();
+          document.documentElement.lang = "pt-BR";
+          const mapa = {
+            "Sort ascending": "Ordem crescente",
+            "Sort descending": "Ordem decrescente",
+            "Autosize": "Ajustar largura",
+            "Pin column": "Fixar coluna",
+            "Unpin column": "Desafixar coluna",
+            "Hide column": "Ocultar coluna",
+            "Statistics": "Estatísticas",
+            "Format": "Formato",
+            "Copy column name": "Copiar nome da coluna",
+            "Dataframe column menu": "Menu da coluna",
+            "Automatic": "Automático",
+            "Localized": "Local",
+            "Plain": "Simples",
+            "Compact": "Compacto",
+            "Dollar": "Dólar",
+            "Yen": "Iene",
+            "Percent": "Porcentagem",
+            "Scientific": "Científico",
+            "Accounting": "Contábil",
+            "Duration": "Duração",
+            "Distance": "Distância",
+            "Calendar": "Calendário",
+            "Values": "Valores",
+            "Empty": "Vazios",
+            "Distinct": "Distintos",
+            "Average": "Média",
+            "Standard deviation": "Desvio padrão",
+            "Minimum": "Mínimo",
+            "Maximum": "Máximo",
+            "25th percentile": "1º quartil",
+            "Median": "Mediana",
+            "75th percentile": "3º quartil",
+            "Sum": "Soma",
+            "Minimum length": "Menor tamanho",
+            "Maximum length": "Maior tamanho",
+            "Average length": "Tamanho médio",
+            "Show/hide columns": "Mostrar ou ocultar colunas",
+            "Download as CSV": "Baixar CSV",
+            "Search": "Pesquisar",
+            "Fullscreen": "Tela cheia",
+            "Choose an option": "Escolha uma opção",
+            "Choose options": "Escolha as opções",
+            "Choose or add an option": "Escolha ou acrescente uma opção",
+            "No results": "Nenhum resultado",
+            "No options": "Nenhuma opção",
+            "Clear all": "Limpar tudo",
+            "Open": "Abrir",
+            "Type to search": "Digite para pesquisar",
+            "Select...": "Selecione...",
+            "Press Enter to apply": "Pressione Enter para aplicar",
+            "Press Enter to submit form": "Pressione Enter para enviar",
+            "Press Ctrl+Enter to apply": "Pressione Ctrl+Enter para aplicar",
+            "Press Ctrl+Enter to submit form": "Pressione Ctrl+Enter para enviar",
+            "Press ⌘+Enter to apply": "Pressione ⌘+Enter para aplicar",
+            "Press ⌘+Enter to submit form": "Pressione ⌘+Enter para enviar"
+          };
+          const seletor = [
+            "[data-testid='stDataFrameColumnMenu']",
+            ".stDataFrameStatisticsMenu",
+            ".stDataFrameColumnFormattingMenu",
+            "[data-testid='stElementToolbar']",
+            "[data-testid='InputInstructions']",
+            "[data-testid='stSelectbox']",
+            "[data-testid='stMultiSelect']",
+            "[data-baseweb='popover']",
+            "[data-baseweb='menu']",
+            "[data-baseweb='calendar']"
+          ].join(",");
+          function traduzir(el) {
+            const andar = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let no;
+            while ((no = andar.nextNode())) {
+              const limpo = no.nodeValue.trim();
+              if (mapa[limpo]) no.nodeValue = no.nodeValue.replace(limpo, mapa[limpo]);
+            }
+            const ajustar = (item) => {
+              ["title", "aria-label"].forEach((attr) => {
+                const valor = item.getAttribute(attr);
+                if (valor && mapa[valor]) item.setAttribute(attr, mapa[valor]);
+              });
+            };
+            if (el.matches) ajustar(el);
+            el.querySelectorAll("[title], [aria-label]").forEach(ajustar);
+          }
+          let pendente = false;
+          function aplicar() {
+            pendente = false;
+            document.querySelectorAll(seletor).forEach(traduzir);
+          }
+          function agendar() {
+            if (pendente) return;
+            pendente = true;
+            requestAnimationFrame(aplicar);
+          }
+          agendar();
+          window.__traduzirPainel = new MutationObserver(agendar);
+          window.__traduzirPainel.observe(document.body, {childList: true, subtree: true, characterData: true});
+        })();
+        </script>
+        """,
+        unsafe_allow_javascript=True,
+    )
 
 ABA_GERAL = "Visão geral"
 ABA_OS = "Ordens de Serviço"
