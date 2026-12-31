@@ -162,6 +162,9 @@ def estilo_responsivo() -> None:
             width: 100% !important;
             max-width: 100% !important;
           }
+          [data-testid="stElementToolbar"] {
+            display: none !important;
+          }
           [data-testid="stDialog"] {
             align-items: flex-end;
           }
