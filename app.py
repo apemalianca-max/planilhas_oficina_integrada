@@ -126,11 +126,11 @@ def estilo_responsivo() -> None:
             min-width: 0 !important;
             max-width: 100% !important;
           }
-          [data-testid="stHorizontalBlock"] {
+          [data-testid="stHorizontalBlock"]:not(.st-key-menu_navegacao):not(.st-key-menu_next):not(.st-key-menu_modulos) {
             flex-direction: column !important;
             align-items: stretch !important;
           }
-          [data-testid="stHorizontalBlock"] > div {
+          [data-testid="stHorizontalBlock"]:not(.st-key-menu_navegacao):not(.st-key-menu_next):not(.st-key-menu_modulos) > div {
             width: 100% !important;
             flex: 1 1 auto !important;
           }
@@ -201,11 +201,12 @@ def estilo_responsivo() -> None:
             width: 100% !important;
             min-height: 48px !important;
           }
+          .st-key-menu_navegacao,
           .st-key-menu_next {
-            max-width: 100%;
-            overflow: visible;
             position: sticky;
             top: 0.25rem;
+            max-width: 100%;
+            overflow: visible;
           }
           .st-key-menu_next [data-testid="stHorizontalBlock"] {
             flex-wrap: wrap !important;
@@ -216,49 +217,21 @@ def estilo_responsivo() -> None:
             width: auto !important;
             flex: 0 0 auto !important;
           }
-          .st-key-menu_next button {
-            min-height: 44px !important;
-          }
-          [data-testid="stMain"]:has(.st-key-menu_navegacao) [data-testid="stMainBlockContainer"] {
-            padding-bottom: calc(5.6rem + env(safe-area-inset-bottom)) !important;
-          }
-          .st-key-menu_navegacao {
-            position: fixed !important;
-            left: 0 !important;
-            right: 0 !important;
-            bottom: 0 !important;
-            top: auto !important;
-            z-index: 1000;
-            width: 100% !important;
-            max-width: 100vw;
-            margin: 0 !important;
-            padding: 0.35rem 0.45rem calc(0.35rem + env(safe-area-inset-bottom)) !important;
-            background: #f3f6f4 !important;
-            border-top: 1px solid #c5d7ce;
-            box-shadow: 0 -8px 22px rgba(18, 53, 44, 0.16);
-            overflow-x: auto;
-            overflow-y: hidden;
-            -webkit-overflow-scrolling: touch;
-          }
-          .st-key-menu_navegacao [data-testid="stHorizontalBlock"] {
-            flex-wrap: nowrap !important;
+          .st-key-menu_navegacao,
+          .st-key-menu_navegacao[data-testid="stHorizontalBlock"] {
+            flex-direction: row !important;
+            flex-wrap: wrap !important;
             justify-content: flex-start !important;
-            width: max-content !important;
-            min-width: 100%;
-            gap: 0.4rem !important;
+            width: 100% !important;
           }
-          .st-key-menu_navegacao [data-testid="stHorizontalBlock"] > div {
+          .st-key-menu_navegacao > div,
+          .st-key-menu_next [data-testid="stHorizontalBlock"] > div {
             width: auto !important;
             flex: 0 0 auto !important;
           }
+          .st-key-menu_next button,
           .st-key-menu_navegacao button {
             min-height: 44px !important;
-            white-space: nowrap !important;
-            padding: 0.4rem 0.85rem !important;
-            font-size: 0.86rem !important;
-          }
-          .st-key-menu_navegacao button:hover {
-            transform: none !important;
           }
         }
         </style>
@@ -1330,7 +1303,7 @@ def show_table(df: pd.DataFrame, key: str, legenda: str | None = None, destacar:
         tabela,
         width="stretch",
         hide_index=True,
-        height=560,
+        height=420,
         column_config=column_config(list(visible.columns)),
     )
     st.download_button(
@@ -1717,28 +1690,34 @@ def _where_busca_os_oficina(termo: str) -> tuple[str, list]:
 
 
 def aba_os() -> None:
-    f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
-    texto = f1.text_input(
-        "Pesquisar",
-        placeholder="Placa, cliente, serviço, nº da OS ou da nota fiscal",
-        key="busca_os",
-        help="A placa na observação do pedido é cruzada com a peça desse pedido para achar a ordem.",
-    )
-    produto = f2.text_input(
-        "Produto",
-        placeholder="Código, nome ou descrição",
-        key="produto_os",
-    )
+    with st.form("busca_lista_os", border=True):
+        f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
+        f1.text_input(
+            "Pesquisar",
+            placeholder="Placa, cliente, serviço, nº da OS ou da nota fiscal",
+            key="busca_os",
+            help="A placa na observação do pedido é cruzada com a peça desse pedido para achar a ordem.",
+        )
+        f2.text_input(
+            "Produto",
+            placeholder="Código, nome ou descrição",
+            key="produto_os",
+        )
+        f3.date_input("Entrada de", value=None, key="os_de", format="DD/MM/YYYY")
+        f4.date_input("Entrada até", value=None, key="os_ate", format="DD/MM/YYYY")
+        card_numero_exato(
+            "Número exato da O.S.",
+            "ofi_num_os",
+            "Acha só essa O.S. da Oficina Integrada. O campo de pesquisa continua valendo ao mesmo tempo.",
+        )
+        st.form_submit_button("Buscar", type="primary")
+    texto = str(st.session_state.get("busca_os") or "")
+    produto = str(st.session_state.get("produto_os") or "")
+    inicio = st.session_state.get("os_de")
+    fim = st.session_state.get("os_ate")
+    numero_os_exato = numero_exato_busca(st.session_state.get("ofi_num_os"))
     if produto.strip() and not st.session_state.get("cest_produto_ok"):
         sincronizar_cest_produto()
-    inicio = f3.date_input("Entrada de", value=None, key="os_de", format="DD/MM/YYYY")
-    fim = f4.date_input("Entrada até", value=None, key="os_ate", format="DD/MM/YYYY")
-    limite = st.slider("Máximo de O.S.", 10, 200, 40, 10, key="limite_os")
-    numero_os_exato = card_numero_exato(
-        "Número exato da O.S.",
-        "ofi_num_os",
-        "Acha só essa O.S. da Oficina Integrada. O campo de pesquisa continua valendo ao mesmo tempo.",
-    )
 
     params: list = []
     where = " WHERE 1=1"
@@ -1771,9 +1750,11 @@ def aba_os() -> None:
         {where}
         GROUP BY id_os
         ORDER BY MAX(data_entrada) DESC, id_os DESC
-        LIMIT ?
+        LIMIT 401
     """
-    resumo = query(sql, tuple(params + [int(limite)]))
+    resumo = query(sql, tuple(params))
+    cortou_os = len(resumo) > 400
+    resumo = resumo.head(400)
     resumo = resumo[OS_RESUMO_COLS]
     resumo["km"] = resumo["km"].map(texto_km)
     visivel = format_frame(resumo).rename(columns=OS_RESUMO_NOMES)
@@ -1786,7 +1767,10 @@ def aba_os() -> None:
         "Notas",
         [mapa_notas.get(str(valor), "") or "—" for valor in visivel["Número da O.S."].tolist()],
     )
-    st.caption(f"{inteiro(len(visivel))} O.S. nesta lista, uma linha por ordem")
+    if cortou_os:
+        st.caption(f"As {inteiro(len(visivel))} O.S. mais recentes. A lista rola dentro da grade. Refine a pesquisa para ver as demais.")
+    else:
+        st.caption(f"{inteiro(len(visivel))} O.S. nesta lista, uma linha por ordem. A lista rola dentro da grade.")
     if visivel.empty:
         if not card_placa_oficina_top(texto):
             st.info("Nenhum registro encontrado com esses filtros.")
@@ -1811,7 +1795,7 @@ def aba_os() -> None:
             visivel,
             width="stretch",
             hide_index=True,
-            height=560,
+            height=420,
             column_config=config,
             alt="Lista de ordens de serviço",
         )
@@ -1822,65 +1806,6 @@ def aba_os() -> None:
             mime="text/csv",
             key="download_oficina_os",
         )
-    if resumo.empty:
-        if not mostrar_dialogo_baixa() and st.session_state.get("fin_os_perguntar") and st.session_state.get("fin_origem") == "ordens":
-            dialogo_os()
-        return
-
-    ids = tuple(int(valor) for valor in resumo["id_os"].tolist())
-    marcas = ", ".join("?" for _ in ids)
-    detalhes = query(
-        f"""
-        SELECT id, id_os, obs, descricao, mecanico, quantidade, valor_unitario, valor_total
-        FROM oficina_os
-        WHERE id_os IN ({marcas})
-        ORDER BY id_os, id
-        """,
-        ids,
-    )
-    st.subheader("Serviços de cada O.S.")
-    st.caption("Abra a ordem para ver os itens e as observações.")
-    for registro in resumo.itertuples(index=False):
-        cliente = repair_text(registro.nome_cliente) if isinstance(registro.nome_cliente, str) else ""
-        placa = repair_text(registro.placa) if isinstance(registro.placa, str) else ""
-        titulo = (
-            f"OS {int(registro.id_os)} · {cliente or 'Sem cliente'} · "
-            f"{placa or 'sem placa'} · {registro.km}"
-        )
-        with st.expander(titulo):
-            bloco = detalhes[detalhes["id_os"] == int(registro.id_os)].copy()
-            observacoes: list[str] = []
-            for texto_obs in bloco["obs"].dropna().map(repair_text):
-                limpo = str(texto_obs).strip()
-                if limpo and limpo not in observacoes:
-                    observacoes.append(limpo)
-            st.markdown("**Observações**")
-            st.text_area(
-                "Observações",
-                value="\n\n".join(observacoes) if observacoes else "Sem observações.",
-                height=140,
-                disabled=True,
-                label_visibility="collapsed",
-                key=f"obs_os_{int(registro.id_os)}",
-            )
-            tem_item = (
-                bloco["descricao"].notna()
-                | bloco["mecanico"].notna()
-                | bloco["quantidade"].notna()
-                | bloco["valor_total"].notna()
-            )
-            itens = bloco.loc[tem_item, OS_DETALHE_COLS].rename(columns=OS_DETALHE_NOMES)
-            if itens.empty:
-                st.caption("Nenhum item ou serviço lançado nesta O.S.")
-                continue
-            itens.insert(0, "Km", registro.km)
-            mostrar_planilha(
-                format_frame(itens),
-                width="stretch",
-                hide_index=True,
-                column_config=column_config(list(itens.columns)),
-                alt=f"Serviços da OS {int(registro.id_os)}",
-            )
     if mostrar_dialogo_baixa():
         return
     if st.session_state.get("fin_os_perguntar") and st.session_state.get("fin_origem") == "ordens":
@@ -2794,7 +2719,7 @@ def pesquisa_financeiro() -> str:
         venc_ate.date_input("Vencimento até", format="DD/MM/YYYY", key="os_venc_ate")
         baixa_de.date_input("Baixa de", format="DD/MM/YYYY", key="os_baixa_de")
         baixa_ate.date_input("Baixa até", format="DD/MM/YYYY", key="os_baixa_ate")
-        pesquisou = pesquisar.form_submit_button("Pesquisar", type="primary", width="stretch")
+        pesquisou = pesquisar.form_submit_button("Buscar", type="primary", width="stretch")
         limpar.form_submit_button("Limpar", width="stretch", on_click=limpar_pesquisa_fin)
     if pesquisou:
         st.session_state.fin_termo = str(termo_digitado or "").strip()
@@ -2833,7 +2758,7 @@ def tabela_contas(frame: pd.DataFrame, origem: str, chave: str) -> None:
         tabela,
         width="stretch",
         hide_index=True,
-        height=560,
+        height=420,
         column_config=config,
         alt="Contas do financeiro",
     )
@@ -3029,12 +2954,12 @@ def painel_historico() -> None:
             placeholder="Placa, nome do cliente ou observação",
             persist_state="session",
         )
-        enviou = acao.form_submit_button("Pesquisar", type="primary", width="stretch")
+        enviou = acao.form_submit_button("Buscar", type="primary", width="stretch")
     if enviou:
         st.session_state.historico_termo = digitado.strip()
     termo = st.session_state.get("historico_termo", "").strip()
     if not termo:
-        st.info("Digite a placa, o nome do cliente ou um trecho da observação e clique em Pesquisar.")
+        st.info("Digite a placa, o nome do cliente ou um trecho da observação e clique em Buscar.")
         return
     cab, detalhes, total = consultar_historico(termo)
     if cab.empty:
@@ -4653,40 +4578,75 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
     )
 
 
+def _indice_clique(click) -> int | None:
+    if click is None:
+        return None
+    try:
+        indice = click.row
+    except AttributeError:
+        indice = click.get("row") if isinstance(click, dict) else None
+    return indice if isinstance(indice, int) else None
+
+
+def _click_os_recente() -> None:
+    indice = _indice_clique(st.session_state.get("os_click_recente_num"))
+    numeros = list(st.session_state.get("os_recentes_numeros") or [])
+    if indice is None or not 0 <= indice < len(numeros) or not str(numeros[indice]).strip():
+        return
+    abrir_os_da_conta(int(numeros[indice]), "recentes")
+
+
+def _click_reabrir_recente() -> None:
+    indice = _indice_clique(st.session_state.get("os_click_reabrir"))
+    ids = list(st.session_state.get("os_recentes_ids") or [])
+    if indice is None or not 0 <= indice < len(ids):
+        return
+    abrir_baixa(int(ids[indice]), True)
+
+
 def listar_baixas_recentes(contas: pd.DataFrame) -> None:
     numeros_recentes = ["" if numero_os(valor) is None else str(numero_os(valor)) for valor in contas["os"].tolist()]
     mapa_notas = mapa_notas_os_oficina(numeros_recentes)
-    cab = st.columns([1.05, 3.3, 1.45, 1.45, 1.35], vertical_alignment="center")
-    for coluna, titulo in zip(cab, ("Nº OS", "Descrição", "Pagamento", "Valor pago", ""), strict=True):
-        if titulo:
-            coluna.markdown(f"**{titulo}**")
-    for registro in contas.itertuples(index=False):
-        conta_id = int(registro.id)
-        numero = numero_os(registro.os)
-        with st.container(border=True):
-            cols = st.columns([1.05, 3.3, 1.45, 1.45, 1.35], vertical_alignment="center")
-            if numero is None:
-                cols[0].write("—")
-            else:
-                cols[0].button(
-                    str(numero),
-                    key=f"os_recentes_{conta_id}",
-                    on_click=abrir_os_da_conta,
-                    args=(numero, "recentes"),
-                )
-            cols[1].write(texto_limpo(registro.descricao) or "—")
-            nota_recente = mapa_notas.get("" if numero is None else str(numero), "")
-            cols[1].caption(nota_recente or "Sem nota fiscal vinculada")
-            cols[2].write(data_br(registro.dt_pagamento) or "—")
-            cols[3].write(brl(registro.valor_pago))
-            cols[4].button(
-                "Reabrir baixa",
+    st.session_state.os_recentes_numeros = numeros_recentes
+    st.session_state.os_recentes_ids = [int(valor) for valor in contas["id"].tolist()]
+    visivel = pd.DataFrame(
+        {
+            "Nº OS": [numero or "—" for numero in numeros_recentes],
+            "Descrição": [texto_limpo(valor) or "—" for valor in contas["descricao"].tolist()],
+            "Notas": [mapa_notas.get(numero, "") or "—" for numero in numeros_recentes],
+            "Pagamento": [data_br(valor) or "—" for valor in contas["dt_pagamento"].tolist()],
+            "Valor pago": pd.to_numeric(contas["valor_pago"], errors="coerce"),
+            "Reabrir baixa": ["Reabrir baixa"] * len(contas),
+        }
+    )
+    mostrar_planilha(
+        visivel,
+        width="stretch",
+        hide_index=True,
+        height=min(480, max(160, 48 + len(contas) * 36)),
+        row_height=36,
+        column_config={
+            "Nº OS": st.column_config.ButtonColumn(
+                "Nº OS",
                 type="primary",
-                key=f"reabrir_{conta_id}",
-                on_click=abrir_baixa,
-                args=(conta_id, True),
-                width="stretch",
-            )
+                width="small",
+                help="Clique para abrir a ordem.",
+                on_click=_click_os_recente,
+                key="os_click_recente_num",
+            ),
+            "Descrição": st.column_config.TextColumn("Descrição", width=220),
+            "Notas": st.column_config.TextColumn("Notas", width=180),
+            "Pagamento": st.column_config.TextColumn("Pagamento", width="small"),
+            "Valor pago": st.column_config.NumberColumn("Valor pago", format="R$ %.2f"),
+            "Reabrir baixa": st.column_config.ButtonColumn(
+                "Reabrir baixa",
+                width="small",
+                on_click=_click_reabrir_recente,
+                key="os_click_reabrir",
+            ),
+        },
+        alt="Baixas recentes da O.S.",
+    )
 
 
 def editor_baixas(contas: pd.DataFrame, origem: str, chave: str, legenda: str) -> None:
@@ -4952,27 +4912,33 @@ def aba_financeiro() -> None:
     )
     tipos = options("SELECT DISTINCT tipo FROM oficina_financeiro WHERE tipo IS NOT NULL ORDER BY 1")
     quitados = options("SELECT DISTINCT quitado FROM oficina_financeiro WHERE quitado IS NOT NULL ORDER BY 1")
-    f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
-    texto = f1.text_input(
-        "Pesquisar",
-        placeholder="OS, cliente, nota fiscal, descrição, documento ou observação",
-        key="busca_fin",
-        persist_state="session",
-    )
-    tipo = f2.multiselect(
-        "Tipo", tipos, key="tipo_fin", on_change=soltar_filtro_aberto, persist_state="session"
-    )
-    quitado = f3.multiselect(
-        "Quitado", quitados, key="quitado_fin", on_change=soltar_filtro_aberto, persist_state="session"
-    )
-    limite = f4.slider("Máximo de linhas", 50, 5000, 500, 50, key="limite_fin", persist_state="session")
-    d1, d2 = st.columns(2)
-    inicio = d1.date_input(
-        "Vencimento de", value=None, key="fin_de", format="DD/MM/YYYY", persist_state="session"
-    )
-    fim = d2.date_input(
-        "Vencimento até", value=None, key="fin_ate", format="DD/MM/YYYY", persist_state="session"
-    )
+    with st.form("busca_todas_contas", border=True):
+        f1, f2, f3 = st.columns([2, 1, 1])
+        f1.text_input(
+            "Pesquisar",
+            placeholder="OS, cliente, nota fiscal, descrição, documento ou observação",
+            key="busca_fin",
+            persist_state="session",
+        )
+        f2.multiselect(
+            "Tipo", tipos, key="tipo_fin", on_change=soltar_filtro_aberto, persist_state="session"
+        )
+        f3.multiselect(
+            "Quitado", quitados, key="quitado_fin", on_change=soltar_filtro_aberto, persist_state="session"
+        )
+        d1, d2 = st.columns(2)
+        d1.date_input(
+            "Vencimento de", value=None, key="fin_de", format="DD/MM/YYYY", persist_state="session"
+        )
+        d2.date_input(
+            "Vencimento até", value=None, key="fin_ate", format="DD/MM/YYYY", persist_state="session"
+        )
+        st.form_submit_button("Buscar", type="primary")
+    texto = str(st.session_state.get("busca_fin") or "")
+    tipo = list(st.session_state.get("tipo_fin") or [])
+    quitado = list(st.session_state.get("quitado_fin") or [])
+    inicio = st.session_state.get("fin_de")
+    fim = st.session_state.get("fin_ate")
 
     params: list = []
     where = " WHERE 1=1"
@@ -5004,9 +4970,12 @@ def aba_financeiro() -> None:
         f"CASE WHEN {recebida_recente} THEN 0 ELSE 1 END, "
         f"CASE WHEN {recebida_recente} THEN dt_pagamento END DESC, "
         "CASE WHEN vencimento IS NULL OR TRIM(vencimento) = '' THEN 1 ELSE 0 END, "
-        "vencimento ASC, id ASC LIMIT ?"
+        "vencimento ASC, id ASC LIMIT 401"
     )
-    frame = query(sql, tuple([*params, limite_recente, limite_recente, int(limite)]))
+    frame = query(sql, tuple([*params, limite_recente, limite_recente]))
+    if len(frame) > 400:
+        st.caption("As 400 primeiras contas deste filtro. A lista rola dentro da grade. Refine a pesquisa para ver as demais.")
+        frame = frame.head(400)
     m1, m2, m3 = st.columns(3)
     m1.metric("Linhas no filtro", inteiro(totais.iat[0, 0] or 0))
     m2.metric("Valor filtrado", brl(totais.iat[0, 1]))
@@ -5270,12 +5239,15 @@ def dialogo_dividas() -> None:
 def aba_clientes() -> None:
     hoje = date.today().isoformat()
     base = contas_clientes(hoje)
-    termo = st.text_input(
-        "Pesquisar cliente",
-        placeholder="Nome do cliente ou placa",
-        key="busca_cli",
-        persist_state="session",
-    )
+    with st.form("busca_clientes_os", border=True):
+        st.text_input(
+            "Pesquisar cliente",
+            placeholder="Nome do cliente ou placa",
+            key="busca_cli",
+            persist_state="session",
+        )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get("busca_cli") or "")
     busca = chaves_da_busca(base, termo)
     inad, adim = listas_clientes(base, busca)
     c1, c2, c3 = st.columns(3)
@@ -5350,17 +5322,22 @@ def aba_clientes() -> None:
 def aba_nfse() -> None:
     st.caption("Estas notas são NFS-e de serviço. O número da NFS-e também encontra a O.S. nas outras pesquisas.")
     status = options("SELECT DISTINCT status_nf FROM oficina_nfse WHERE status_nf IS NOT NULL ORDER BY 1")
-    f1, f2, f3 = st.columns([2, 1, 1])
-    texto = f1.text_input(
-        "Pesquisar",
-        placeholder="Número, cliente, placa, OS, motivo ou observação",
-        key="busca_nf",
-    )
-    escolhidos = f2.multiselect("Status", status, key="status_nf")
-    limite = f3.slider("Máximo de linhas", 50, 2000, 500, 50, key="limite_nf")
-    d1, d2 = st.columns(2)
-    inicio = d1.date_input("Cadastro de", value=None, key="nf_de", format="DD/MM/YYYY")
-    fim = d2.date_input("Cadastro até", value=None, key="nf_ate", format="DD/MM/YYYY")
+    with st.form("busca_nfse", border=True):
+        f1, f2 = st.columns([2, 1])
+        f1.text_input(
+            "Pesquisar",
+            placeholder="Número, cliente, placa, OS, motivo ou observação",
+            key="busca_nf",
+        )
+        f2.multiselect("Status", status, key="status_nf")
+        d1, d2 = st.columns(2)
+        d1.date_input("Cadastro de", value=None, key="nf_de", format="DD/MM/YYYY")
+        d2.date_input("Cadastro até", value=None, key="nf_ate", format="DD/MM/YYYY")
+        st.form_submit_button("Buscar", type="primary")
+    texto = str(st.session_state.get("busca_nf") or "")
+    escolhidos = list(st.session_state.get("status_nf") or [])
+    inicio = st.session_state.get("nf_de")
+    fim = st.session_state.get("nf_ate")
 
     params: list = []
     where = " WHERE 1=1"
@@ -5393,9 +5370,13 @@ def aba_nfse() -> None:
         ) v ON lower(n.ref_nf) = 'os' AND v.id_os = n.ref_id
         {where}
         ORDER BY n.data_cadastro DESC, n.id DESC
-        LIMIT ?
+        LIMIT 401
     """
-    show_table(query(sql, tuple(params + [int(limite)])), "oficina_nfse")
+    notas = query(sql, tuple(params))
+    if len(notas) > 400:
+        st.caption("As 400 notas mais recentes. A lista rola dentro da grade. Refine a pesquisa para ver as demais.")
+        notas = notas.head(400)
+    show_table(notas, "oficina_nfse")
 
 
 def barra_rolagem_superior() -> None:
@@ -6873,19 +6854,22 @@ def tela_reposicao_estoque(interno: bool = False) -> None:
     pedido_feito = frame["situacao"].fillna("").map(lambda valor: bool(str(valor).strip()))
     falta = int((~pedido_feito).sum())
     st.subheader(f"Para pedir ({inteiro(falta)})")
-    busca, mostrar = st.columns([2.2, 1.6], vertical_alignment="bottom")
-    termo = busca.text_input(
-        "Pesquisar",
-        placeholder="Peça, código, nota ou onde pedir",
-        key="busca_pedido_reposicao",
-    ).strip()
-    filtro = mostrar.segmented_control(
-        "Mostrar",
-        ["Ainda pedir", "Todas", "Já pedidas"],
-        default="Ainda pedir",
-        key="repo_filtro",
-        width="stretch",
-    )
+    with st.form("busca_reposicao", border=True):
+        busca, mostrar = st.columns([2.2, 1.6], vertical_alignment="bottom")
+        busca.text_input(
+            "Pesquisar",
+            placeholder="Peça, código, nota ou onde pedir",
+            key="busca_pedido_reposicao",
+        )
+        filtro = mostrar.segmented_control(
+            "Mostrar",
+            ["Ainda pedir", "Todas", "Já pedidas"],
+            default="Ainda pedir",
+            key="repo_filtro",
+            width="stretch",
+        )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get("busca_pedido_reposicao") or "").strip()
     if filtro not in {"Ainda pedir", "Todas", "Já pedidas"}:
         filtro = "Ainda pedir"
     visivel = frame
@@ -7150,13 +7134,17 @@ def aba_log() -> None:
         st.info("Nenhum acesso ou alteração registrado ainda.")
         return
     acoes = sorted(registros["acao"].dropna().unique().tolist())
-    busca, filtro = st.columns([2, 1])
-    texto = busca.text_input(
-        "Pesquisar",
-        placeholder="Usuário, login ou alteração",
-        key="busca_log",
-    )
-    escolhidas = filtro.multiselect("Ação", acoes, key="acao_log")
+    with st.form("busca_log_form", border=True):
+        busca, filtro = st.columns([2, 1])
+        busca.text_input(
+            "Pesquisar",
+            placeholder="Usuário, login ou alteração",
+            key="busca_log",
+        )
+        filtro.multiselect("Ação", acoes, key="acao_log")
+        st.form_submit_button("Buscar", type="primary")
+    texto = str(st.session_state.get("busca_log") or "")
+    escolhidas = list(st.session_state.get("acao_log") or [])
     visivel = registros
     if escolhidas:
         visivel = visivel[visivel["acao"].isin(escolhidas)]
@@ -7198,11 +7186,14 @@ def aba_log() -> None:
     if alteracoes.empty:
         st.info("Nenhuma alteração de campo gravada ainda.")
     else:
-        termo_alt = st.text_input(
-            "Pesquisar alteração",
-            placeholder="Usuário, registro, campo ou valor",
-            key="busca_alteracao",
-        )
+        with st.form("busca_alteracao_form", border=True):
+            st.text_input(
+                "Pesquisar alteração",
+                placeholder="Usuário, registro, campo ou valor",
+                key="busca_alteracao",
+            )
+            st.form_submit_button("Buscar", type="primary")
+        termo_alt = str(st.session_state.get("busca_alteracao") or "")
         grade = alteracoes.copy()
         if termo_alt.strip():
             mascara = pd.Series(False, index=grade.index)
@@ -7903,7 +7894,7 @@ def pesquisa_next(tipo: str) -> str:
             placeholder="Pedido, O.S., orçamento, nota fiscal, placa ou cliente",
             persist_state="session",
         )
-        pesquisou = acao.form_submit_button("Pesquisar", type="primary", width="stretch")
+        pesquisou = acao.form_submit_button("Buscar", type="primary", width="stretch")
     if pesquisou:
         st.session_state[f"next_termo_{tipo}"] = str(termo_digitado or "").strip()
     termo = str(st.session_state.get(f"next_termo_{tipo}", "")).strip()
@@ -12295,7 +12286,7 @@ def _corpo_todas_contas(tipo: str, limite_recente: str, descricao_sql: str) -> N
             format="DD/MM/YYYY",
             persist_state="session",
         )
-        st.form_submit_button("Aplicar filtros", type="primary")
+        st.form_submit_button("Buscar", type="primary")
     params: list = [tipo]
     where = " WHERE tipo = ?"
     where += clausula_pesquisa_next(termo, params)
@@ -13241,12 +13232,15 @@ def dialogo_dividas_next() -> None:
 
 def clientes_next() -> None:
     base = contas_next_clientes()
-    termo = st.text_input(
-        "Pesquisar cliente",
-        placeholder="Nome do cliente",
-        key="busca_cli_next",
-        persist_state="session",
-    )
+    with st.form("busca_cli_next_form", border=True):
+        st.text_input(
+            "Pesquisar cliente",
+            placeholder="Nome do cliente",
+            key="busca_cli_next",
+            persist_state="session",
+        )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get("busca_cli_next") or "")
     if termo.strip() and not base.empty:
         base = base[contem_termo(base["cliente"], termo)]
     if not base.empty:
@@ -15824,24 +15818,31 @@ def painel_cruzamento(mostrar_menu: bool = True) -> None:
                         st.session_state.cruz_lista = chave
                         st.rerun()
     placeholder, legenda = _legenda_cruz(ativa)
-    termo = st.text_input(
-        "Pesquisar documento",
-        placeholder=placeholder,
-        key="busca_cruzamento",
-    ).strip()
+    with st.form("busca_cruzamento_form", border=True):
+        st.text_input(
+            "Pesquisar documento",
+            placeholder=placeholder,
+            key="busca_cruzamento",
+        )
+        if ativa == "os":
+            card_numero_exato(
+                "Número exato da O.S. NeXT",
+                "cruz_num_os",
+                "Acha só essa ordem. O campo de pesquisa continua valendo ao mesmo tempo.",
+            )
+        elif ativa == "pedido":
+            card_numero_exato(
+                "Número exato do pedido",
+                "cruz_num_pedido",
+                "Acha só esse pedido. O campo de pesquisa continua valendo ao mesmo tempo.",
+            )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get("busca_cruzamento") or "").strip()
     numero_exato = ""
     if ativa == "os":
-        numero_exato = card_numero_exato(
-            "Número exato da O.S. NeXT",
-            "cruz_num_os",
-            "Acha só essa ordem. O campo de pesquisa continua valendo ao mesmo tempo.",
-        )
+        numero_exato = numero_exato_busca(st.session_state.get("cruz_num_os"))
     elif ativa == "pedido":
-        numero_exato = card_numero_exato(
-            "Número exato do pedido",
-            "cruz_num_pedido",
-            "Acha só esse pedido. O campo de pesquisa continua valendo ao mesmo tempo.",
-        )
+        numero_exato = numero_exato_busca(st.session_state.get("cruz_num_pedido"))
     limite = 80
     try:
         if ativa == "pedido":
@@ -16454,17 +16455,21 @@ def tela_caixa(tipo: str) -> None:
             st.session_state.caixa_ok = False
             st.session_state.caixa_erro = False
             st.rerun()
-    with st.container(border=True):
+    with st.form(f"busca_caixa_{tipo}", border=True):
         st.markdown("**Pesquisar documentos**")
         busca, inicio_col, fim_col = st.columns([2, 1, 1], vertical_alignment="bottom")
-        texto = busca.text_input(
+        busca.text_input(
             "Pesquisar documentos",
             placeholder="Histórico, nota fiscal ou plano de contas",
             key=f"busca_caixa_{tipo}",
             label_visibility="collapsed",
         )
-        inicio = inicio_col.date_input("De", value=None, key=f"caixa_de_{tipo}", format="DD/MM/YYYY")
-        fim = fim_col.date_input("Até", value=None, key=f"caixa_ate_{tipo}", format="DD/MM/YYYY")
+        inicio_col.date_input("De", value=None, key=f"caixa_de_{tipo}", format="DD/MM/YYYY")
+        fim_col.date_input("Até", value=None, key=f"caixa_ate_{tipo}", format="DD/MM/YYYY")
+        st.form_submit_button("Buscar", type="primary")
+    texto = str(st.session_state.get(f"busca_caixa_{tipo}") or "")
+    inicio = st.session_state.get(f"caixa_de_{tipo}")
+    fim = st.session_state.get(f"caixa_ate_{tipo}")
     clausula, params_busca = _clausula_em_texto(
         "concat_ws(' ', COALESCE(historico, ''), COALESCE(documento, ''), COALESCE(plano, ''))",
         texto,
@@ -16794,11 +16799,14 @@ def _filtrar_grade(frame: pd.DataFrame, termo: str) -> pd.DataFrame:
 def tela_pessoas(papel: str) -> None:
     titulo = "Clientes" if papel == "cliente" else "Fornecedores"
     st.subheader(titulo)
-    termo = st.text_input(
-        f"Pesquisar {titulo.lower()}",
-        placeholder="Nome, código, documento ou cidade",
-        key=f"busca_cad_{papel}",
-    )
+    with st.form(f"busca_cad_{papel}", border=True):
+        st.text_input(
+            f"Pesquisar {titulo.lower()}",
+            placeholder="Nome, código, documento ou cidade",
+            key=f"busca_cad_{papel}",
+        )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get(f"busca_cad_{papel}") or "")
     params: list = [papel]
     filtro = ""
     if termo.strip():
@@ -17811,18 +17819,21 @@ def _clausula_busca_produto(termo: str) -> tuple[str, list]:
 
 def tela_produtos(reposicao: bool = False) -> None:
     st.subheader("Produtos para reposição" if reposicao else "Produtos")
-    with st.container(border=True):
+    chave_produto = "busca_reposicao" if reposicao else "busca_produto_next"
+    with st.form(f"form_{chave_produto}", border=True):
         st.markdown("**Pesquisar produto**")
         st.caption(
             "Descrição, códigos, marca, grupo, NCM, CEST, local ou texto da aplicação. "
             "As palavras podem estar em campos diferentes e em qualquer ordem."
         )
-        termo = st.text_input(
+        st.text_input(
             "Pesquisar produto",
             placeholder="Ex.: pastilha gol, PSL-134, 789123",
-            key="busca_reposicao" if reposicao else "busca_produto_next",
+            key=chave_produto,
             label_visibility="collapsed",
         )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get(chave_produto) or "")
     params: list = []
     where = ["TRUE"]
     if not st.session_state.get("aplicacao_produto_ok"):
@@ -17913,7 +17924,10 @@ def tela_servicos() -> None:
         ORDER BY descricao
         """
     )
-    termo = st.text_input("Pesquisar serviço", placeholder="Descrição ou código", key="busca_servico_next")
+    with st.form("busca_servico_form", border=True):
+        st.text_input("Pesquisar serviço", placeholder="Descrição ou código", key="busca_servico_next")
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get("busca_servico_next") or "")
     frame = _filtrar_grade(frame, termo)
     liberado = indagar_edicao("servicos", "cadastro", "os serviços")
     if not liberado:
@@ -17982,16 +17996,20 @@ def tela_servicos() -> None:
 def tela_os_abertas() -> None:
     st.subheader("Ordens em aberto")
     st.caption("Ordens cujo status ainda não é baixado. A última emissão exportada é de 06/09/2023.")
-    termo = st.text_input(
-        "Pesquisar ordem",
-        placeholder="Número, cliente, veículo ou nota fiscal",
-        key="busca_os_aberta",
-    )
-    numero_os_exato = card_numero_exato(
-        "Número exato da O.S. NeXT",
-        "os_aberta_num",
-        "Acha só essa ordem em aberto. O campo de pesquisa continua valendo ao mesmo tempo.",
-    )
+    with st.form("busca_os_aberta_form", border=True):
+        st.text_input(
+            "Pesquisar ordem",
+            placeholder="Número, cliente, veículo ou nota fiscal",
+            key="busca_os_aberta",
+        )
+        card_numero_exato(
+            "Número exato da O.S. NeXT",
+            "os_aberta_num",
+            "Acha só essa ordem em aberto. O campo de pesquisa continua valendo ao mesmo tempo.",
+        )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get("busca_os_aberta") or "")
+    numero_os_exato = numero_exato_busca(st.session_state.get("os_aberta_num"))
     params: list = []
     filtro = ""
     if numero_os_exato:
@@ -18080,7 +18098,10 @@ def tela_vendas_cliente(ordem: str, titulo: str) -> None:
     st.subheader(titulo)
     st.caption("Vendas do NeXT de 07/11/2017 a 13/11/2026, conciliadas com o cadastro de clientes.")
     frame = _vendas_por_cliente(ordem)
-    termo = st.text_input("Pesquisar cliente", placeholder="Nome ou código", key=f"busca_{ordem}")
+    with st.form(f"busca_vendas_{ordem}", border=True):
+        st.text_input("Pesquisar cliente", placeholder="Nome ou código", key=f"busca_{ordem}")
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get(f"busca_{ordem}") or "")
     frame = _filtrar_grade(frame, termo)
     if not frame.empty:
         m1, m2, m3 = st.columns(3)
@@ -18103,11 +18124,14 @@ def tela_vendas_cliente(ordem: str, titulo: str) -> None:
 
 def tela_vendas_produto() -> None:
     st.subheader("Produtos vendidos por cliente")
-    termo = st.text_input(
-        "Pesquisar",
-        placeholder="Cliente ou peça. Vazio mostra os 300 maiores valores.",
-        key="busca_venda_produto",
-    )
+    with st.form("busca_venda_produto_form", border=True):
+        st.text_input(
+            "Pesquisar",
+            placeholder="Cliente ou peça. Vazio mostra os 300 maiores valores.",
+            key="busca_venda_produto",
+        )
+        st.form_submit_button("Buscar", type="primary")
+    termo = str(st.session_state.get("busca_venda_produto") or "")
     params: list = []
     where = ""
     if termo.strip():
@@ -18251,35 +18275,28 @@ def menu_principal(abas: list[str], chave: str = "aba") -> None:
           margin-bottom: 0.15rem;
         }}
         .st-key-menu_navegacao,
-        .st-key-menu_navegacao [data-testid="stHorizontalBlock"] {{
+        .st-key-menu_navegacao[data-testid="stHorizontalBlock"] {{
           width: 100%;
-          justify-content: center !important;
+          flex-wrap: wrap !important;
+          justify-content: flex-start !important;
         }}
         .st-key-menu_navegacao {{
           position: sticky;
-          top: 0.45rem;
-          z-index: 999;
-          padding: 0.15rem 0 0.55rem;
+          top: 0.35rem;
+          z-index: 40;
+          background: #f3f6f4;
+          border: 1px solid #c5d7ce;
+          border-radius: 10px;
+          padding: 0.2rem 0.45rem 0.35rem;
         }}
         .st-key-menu_navegacao button {{
-          background-color: #0c6b4d !important;
-          color: #f4fbf7 !important;
-          border: 1px solid #084a36 !important;
-          border-radius: 999px !important;
-          box-shadow: 0 8px 18px rgba(12, 107, 77, 0.34) !important;
-          font-weight: 600 !important;
-          padding: 0.45rem 0.95rem !important;
-        }}
-        .st-key-menu_navegacao button:hover {{
-          background-color: #14845f !important;
-          transform: translateY(-2px);
+          min-height: 44px !important;
         }}
         .st-key-menu_navegacao .st-key-{chave_ativa} button,
         .st-key-menu_navegacao .st-key-{chave_ativa} button:hover {{
           background-color: #c4a35a !important;
           color: #1a2e28 !important;
           border-color: #a8883e !important;
-          box-shadow: 0 10px 22px rgba(196, 163, 90, 0.45) !important;
         }}
         </style>
         """
@@ -18292,7 +18309,7 @@ def menu_principal(abas: list[str], chave: str = "aba") -> None:
         gap="small",
     ):
         for nome in abas:
-            if st.button(nome, key=CHAVES_MENU[nome], type="primary"):
+            if st.button(nome, key=CHAVES_MENU[nome], type="primary" if nome == ativa else "tertiary"):
                 if nome != ativa:
                     st.session_state[chave] = nome
                     st.rerun()
