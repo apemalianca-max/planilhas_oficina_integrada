@@ -90,6 +90,33 @@ def estilo_responsivo() -> None:
         [data-testid="stElementToolbar"] {
           display: none !important;
         }
+        .st-key-menu_navegacao [data-testid="stElementContainer"],
+        .st-key-menu_next [data-testid="stElementContainer"] {
+          flex: 1 1 9rem;
+          min-width: 0;
+        }
+        .st-key-menu_navegacao button,
+        .st-key-menu_next button {
+          width: 100%;
+          min-width: 0;
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        @media (min-width: 769px) and (max-width: 1024px) {
+          [data-testid="stMainBlockContainer"] {
+            padding-left: 1.25rem !important;
+            padding-right: 1.25rem !important;
+          }
+          [data-testid="stHorizontalBlock"]:not(.st-key-menu_navegacao):not(.st-key-menu_next):not(.st-key-menu_modulos) {
+            flex-wrap: wrap !important;
+            align-items: stretch !important;
+          }
+          [data-testid="stHorizontalBlock"]:not(.st-key-menu_navegacao):not(.st-key-menu_next):not(.st-key-menu_modulos) > div {
+            flex: 1 1 calc(50% - 0.5rem) !important;
+            width: calc(50% - 0.5rem) !important;
+            min-width: 0 !important;
+          }
+        }
         @media (max-width: 768px) {
           html, body {
             overflow-x: hidden;
@@ -229,12 +256,71 @@ def estilo_responsivo() -> None:
           }
           .st-key-menu_navegacao > div,
           .st-key-menu_next [data-testid="stHorizontalBlock"] > div {
-            width: auto !important;
-            flex: 0 0 auto !important;
+            width: calc(50% - 0.4rem) !important;
+            flex: 1 1 calc(50% - 0.4rem) !important;
           }
           .st-key-menu_next button,
           .st-key-menu_navegacao button {
             min-height: 44px !important;
+            width: 100% !important;
+            white-space: normal !important;
+            overflow-wrap: anywhere;
+          }
+          [data-testid="stDownloadButton"] button,
+          [data-testid="stFormSubmitButton"] button {
+            width: 100% !important;
+          }
+        }
+        @media (max-width: 380px) {
+          .st-key-menu_navegacao > div,
+          .st-key-menu_next [data-testid="stHorizontalBlock"] > div {
+            width: 100% !important;
+            flex-basis: 100% !important;
+          }
+        }
+        @media print {
+          @page { margin: 12mm; }
+          html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
+            background: #fff !important;
+            color: #000 !important;
+            overflow: visible !important;
+          }
+          [data-testid="stHeader"], [data-testid="stSidebar"],
+          [data-testid="stSidebarCollapsedControl"], [data-testid="stToolbar"],
+          [data-testid="stStatusWidget"], [data-testid="stDecoration"],
+          [data-testid="stBottom"], [data-testid="stElementToolbar"],
+          .barra-superior, .st-key-menu_navegacao, .st-key-menu_next,
+          .st-key-menu_modulos, [data-testid="stForm"],
+          [data-testid="stButton"], [data-testid="stDownloadButton"],
+          [data-testid="stFormSubmitButton"], [data-testid="stLinkButton"],
+          [data-testid="stPopover"], [data-testid="stSelectbox"],
+          [data-testid="stTextInput"], [data-testid="stNumberInput"],
+          [data-testid="stDateInput"], [data-testid="stMultiSelect"],
+          [data-testid="stCheckbox"], [data-testid="stRadio"] {
+            display: none !important;
+          }
+          [data-testid="stMainBlockContainer"] {
+            max-width: none !important;
+            padding: 0 !important;
+          }
+          [data-testid="stHorizontalBlock"], [data-testid="stColumn"],
+          [data-testid="stDataFrame"], [data-testid="stDataEditor"] {
+            overflow: visible !important;
+            max-width: none !important;
+          }
+          [data-testid="stDataFrame"], [data-testid="stDataEditor"],
+          [data-testid="stMetric"] {
+            break-inside: avoid;
+          }
+          [data-testid="stMetricValue"] {
+            font-size: 12pt !important;
+          }
+          h1, h2, h3, p, label {
+            color: #000 !important;
+          }
+          * {
+            -webkit-print-color-adjust: economy !important;
+            print-color-adjust: economy !important;
           }
         }
         </style>
@@ -1257,6 +1343,50 @@ def mostrar_planilha(dados, **kwargs):
     return st.dataframe(dados, **kwargs)
 
 
+def pagina_tabela(frame: pd.DataFrame, chave: str, tamanho_inicial: int = 50) -> pd.DataFrame:
+    if frame.empty:
+        return frame
+    if len(frame) <= tamanho_inicial:
+        st.session_state[f"pagina_tabela_{chave}"] = 0
+        return frame
+    opcoes_tamanho = [25, 50, 100]
+    tamanho_padrao = tamanho_inicial if tamanho_inicial in opcoes_tamanho else 50
+    tamanho = st.selectbox(
+        "Linhas por página",
+        opcoes_tamanho,
+        index=opcoes_tamanho.index(tamanho_padrao),
+        key=f"tamanho_pagina_{chave}",
+    )
+    total_paginas = max(1, (len(frame) + tamanho - 1) // tamanho)
+    chave_pagina = f"pagina_tabela_{chave}"
+    pagina = int(st.session_state.get(chave_pagina, 0))
+    pagina = max(0, min(pagina, total_paginas - 1))
+    st.session_state[chave_pagina] = pagina
+    inicio = pagina * tamanho
+    fim = min(inicio + tamanho, len(frame))
+    anterior, informacao, proxima = st.columns([1, 2, 1], vertical_alignment="center")
+    if anterior.button(
+        "Anterior",
+        key=f"pagina_anterior_{chave}",
+        disabled=pagina == 0,
+        width="stretch",
+    ):
+        st.session_state[chave_pagina] = pagina - 1
+        st.rerun()
+    informacao.caption(
+        f"Página {pagina + 1} de {total_paginas} · linhas {inicio + 1}–{fim} de {len(frame)}"
+    )
+    if proxima.button(
+        "Próxima",
+        key=f"pagina_proxima_{chave}",
+        disabled=pagina >= total_paginas - 1,
+        width="stretch",
+    ):
+        st.session_state[chave_pagina] = pagina + 1
+        st.rerun()
+    return frame.iloc[inicio:fim]
+
+
 def column_config(columns: list[str]) -> dict:
     config = {}
     for column in columns:
@@ -1412,13 +1542,14 @@ def show_table(df: pd.DataFrame, key: str, legenda: str | None = None, destacar:
         st.info("Nenhum registro encontrado com esses filtros.")
         return
     visible = format_frame(df)
-    tabela = pintar_nao_pagas(visible) if destacar and "quitado" in visible.columns else visible
+    pagina = pagina_tabela(visible, key)
+    tabela = pintar_nao_pagas(pagina) if destacar and "quitado" in pagina.columns else pagina
     mostrar_planilha(
         tabela,
         width="stretch",
         hide_index=True,
         height=420,
-        column_config=column_config(list(visible.columns)),
+        column_config=column_config(list(pagina.columns)),
     )
     st.download_button(
         "Baixar CSV deste resultado",
@@ -1943,6 +2074,7 @@ def aba_dossie_placa() -> None:
         st.session_state.dossie_placa_busca = normalizar_placa(
             st.session_state.get("entrada_dossie_placa", "")
         )
+        st.session_state.pagina_tabela_dossie_placa = 0
 
     placa = str(st.session_state.get("dossie_placa_busca") or "")
     if not placa:
@@ -2043,11 +2175,12 @@ def aba_dossie_placa() -> None:
         )
         return [tinta] * len(linha)
 
+    exibicao_pagina = pagina_tabela(exibicao, "dossie_placa")
     mostrar_planilha(
-        exibicao.style.apply(destacar_alertas, axis=1),
+        exibicao_pagina.style.apply(destacar_alertas, axis=1),
         width="stretch",
         hide_index=True,
-        column_config=column_config(list(exibicao.columns)),
+        column_config=column_config(list(exibicao_pagina.columns)),
         alt=f"Histórico cronológico de ordens de serviço da placa {placa}",
     )
     if len(historico) == 1:
@@ -2157,9 +2290,9 @@ def aba_os() -> None:
         [mapa_notas.get(str(valor), "") or "—" for valor in visivel["Número da O.S."].tolist()],
     )
     if cortou_os:
-        st.caption(f"As {inteiro(len(visivel))} O.S. mais recentes. A lista rola dentro da grade. Refine a pesquisa para ver as demais.")
+        st.caption(f"Exibindo as {inteiro(len(visivel))} O.S. mais recentes. Refine a pesquisa para ver outras ordens.")
     else:
-        st.caption(f"{inteiro(len(visivel))} O.S. nesta lista, uma linha por ordem. A lista rola dentro da grade.")
+        st.caption(f"{inteiro(len(visivel))} O.S. nesta lista, uma linha por ordem.")
     if visivel.empty:
         if not card_placa_oficina_top(texto):
             st.info("Nenhum registro encontrado com esses filtros.")
@@ -2180,8 +2313,9 @@ def aba_os() -> None:
             kwargs={"origem": "ordens", "chave": "os_click_lista"},
             key="os_click_lista",
         )
+        visivel_pagina = pagina_tabela(visivel, "oficina_os")
         mostrar_planilha(
-            visivel,
+            visivel_pagina,
             width="stretch",
             hide_index=True,
             height=420,
@@ -3141,8 +3275,9 @@ def tabela_contas(frame: pd.DataFrame, origem: str, chave: str) -> None:
     config = column_config(list(visivel.columns))
     if "os" in visivel.columns:
         config["os"] = coluna_os(origem, chave)
-    tabela = pintar_nao_pagas(visivel, {"os"}) if "quitado" in visivel.columns else visivel
     st.caption("Clique no número da O.S. para abrir a ordem.")
+    pagina = pagina_tabela(visivel, f"financeiro_{origem}")
+    tabela = pintar_nao_pagas(pagina, {"os"}) if "quitado" in pagina.columns else pagina
     mostrar_planilha(
         tabela,
         width="stretch",
@@ -5639,10 +5774,10 @@ def aba_clientes() -> None:
     termo = str(st.session_state.get("busca_cli") or "")
     busca = chaves_da_busca(base, termo)
     inad, adim = listas_clientes(base, busca)
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Inadimplentes", inteiro(len(inad)))
-    c2.metric("Dívida vencida", brl(inad["divida"].sum() if not inad.empty else 0))
-    c3.metric("Adimplentes", inteiro(len(adim)))
+    with st.container(horizontal=True):
+        st.metric("Inadimplentes", inteiro(len(inad)), border=True)
+        st.metric("Dívida vencida", brl(inad["divida"].sum() if not inad.empty else 0), border=True)
+        st.metric("Adimplentes", inteiro(len(adim)), border=True)
     st.caption(
         "A lista vermelha reúne quem tem conta de receita vencida e não quitada. "
         "Ao quitar essa conta no Financeiro, o cliente sai da lista vermelha e passa para a lista azul. "
@@ -5659,9 +5794,6 @@ def aba_clientes() -> None:
         grade = inad[["cliente", "contas", "ordens", "divida"]].copy()
         rotulos = [brl(valor) for valor in inad["divida"]]
         grade["divida"] = rotulos
-        st.session_state.cli_ordem = inad["chave"].tolist()
-        st.session_state.cli_rotulos = rotulos
-        st.session_state.cli_nomes = inad["cliente"].tolist()
         config = {
             "cliente": st.column_config.TextColumn("Cliente"),
             "contas": st.column_config.NumberColumn("Contas", format="%d"),
@@ -5675,8 +5807,13 @@ def aba_clientes() -> None:
                 key="cli_click_divida",
             ),
         }
+        grade_pagina = pagina_tabela(grade, "clientes_inadimplentes")
+        indices_pagina = grade_pagina.index
+        st.session_state.cli_ordem = inad.loc[indices_pagina, "chave"].tolist()
+        st.session_state.cli_rotulos = inad.loc[indices_pagina, "divida"].map(brl).tolist()
+        st.session_state.cli_nomes = inad.loc[indices_pagina, "cliente"].tolist()
         mostrar_planilha(
-            pintar_faixa(grade, VERMELHO, {"divida"}),
+            pintar_faixa(grade_pagina, VERMELHO, {"divida"}),
             width="stretch",
             hide_index=True,
             height=480,
@@ -5694,6 +5831,7 @@ def aba_clientes() -> None:
             "cliente": st.column_config.TextColumn("Cliente"),
             "a_vencer": st.column_config.NumberColumn("A vencer", format="R$ %.2f"),
         }
+        grade = pagina_tabela(grade, "clientes_adimplentes")
         mostrar_planilha(
             pintar_faixa(grade, AZUL),
             width="stretch",
@@ -5763,7 +5901,7 @@ def aba_nfse() -> None:
     """
     notas = query(sql, tuple(params))
     if len(notas) > 400:
-        st.caption("As 400 notas mais recentes. A lista rola dentro da grade. Refine a pesquisa para ver as demais.")
+        st.caption("Exibindo as 400 notas mais recentes. Refine a pesquisa para ver outras notas.")
         notas = notas.head(400)
     show_table(notas, "oficina_nfse")
 
@@ -11139,16 +11277,17 @@ def mostrar_totais_cliente(contas: pd.DataFrame) -> None:
     grade = resumo[["cliente", "vencido", "a_vencer"]].copy()
     rotulos = [f"{int(qtd)} notas" for qtd in resumo["notas"]]
     grade["notas"] = rotulos
-    st.session_state.nx_cli_ordem = resumo["chave"].tolist()
-    st.session_state.nx_cli_rotulos = rotulos
-    st.session_state.nx_cli_nomes = resumo["cliente"].tolist()
-
     def cor_cliente(linha):
         tinta = VERMELHO if valor_banco(linha["vencido"]) > 0 else AZUL
         return ["" if coluna == "notas" else tinta for coluna in linha.index]
 
+    grade_pagina = pagina_tabela(grade, "next_totais_cliente")
+    indices_pagina = grade_pagina.index
+    st.session_state.nx_cli_ordem = resumo.loc[indices_pagina, "chave"].tolist()
+    st.session_state.nx_cli_rotulos = grade_pagina["notas"].tolist()
+    st.session_state.nx_cli_nomes = resumo.loc[indices_pagina, "cliente"].tolist()
     mostrar_planilha(
-        grade.style.apply(cor_cliente, axis=1),
+        grade_pagina.style.apply(cor_cliente, axis=1),
         width="stretch",
         hide_index=True,
         height=min(420, max(160, 48 + len(grade) * 35)),
@@ -17186,7 +17325,9 @@ def grade_next(frame: pd.DataFrame, alt: str, moedas: set[str] | None = None) ->
         if coluna in frame.columns
     }
     st.caption(f"{inteiro(len(frame))} registros.")
-    mostrar_planilha(frame, width="stretch", hide_index=True, height=560, column_config=config, alt=alt)
+    chave = re.sub(r"[^a-z0-9]+", "_", alt.casefold()).strip("_")
+    pagina = pagina_tabela(frame, f"next_{chave}")
+    mostrar_planilha(pagina, width="stretch", hide_index=True, height=560, column_config=config, alt=alt)
 
 
 def _filtrar_grade(frame: pd.DataFrame, termo: str) -> pd.DataFrame:
@@ -17227,7 +17368,6 @@ def tela_pessoas(papel: str) -> None:
         tuple(params),
     )
     st.session_state.nx_pessoa_papel = papel
-    st.session_state[f"nx_nomes_pessoa_{papel}"] = frame["nome"].map(lambda valor: texto_limpo(valor)).tolist()
     frame = frame.rename(
         columns={
             "codigo": "Código",
@@ -17241,8 +17381,12 @@ def tela_pessoas(papel: str) -> None:
         }
     )
     frame.insert(0, "Abrir", "Abrir")
+    pagina = pagina_tabela(frame, f"cadastro_{papel}")
+    st.session_state[f"nx_nomes_pessoa_{papel}"] = (
+        pagina["Nome"].map(lambda valor: texto_limpo(valor)).tolist()
+    )
     mostrar_planilha(
-        frame,
+        pagina,
         width="stretch",
         hide_index=True,
         height=560,
