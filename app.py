@@ -14336,13 +14336,16 @@ def _completar_pecas_orcamento(chave: str, pecas: pd.DataFrame) -> pd.DataFrame:
     venda_soma = round(venda_soma, 2)
     if abs(venda_soma - total) <= 0.05:
         return pecas
+    modelo = _modelo_pecas_orcamento(pecas, orcamento, detalhe)
     faltantes = []
     falta = 0.0
+    soma_orc = 0.0
     for item in itens.itertuples(index=False):
         qtd = _numero_linha(item.quantidade)
         preco = _numero_linha(item.preco)
         desconto = _numero_linha(item.desconto)
         valor = round(qtd * preco - desconto, 2)
+        soma_orc = round(soma_orc + valor, 2)
         chaves = _chaves_peca(item.codproduto, item.cod_fabricante, item.cod_original, item.descricao)
         casou = False
         for venda in vendas:
@@ -14358,55 +14361,69 @@ def _completar_pecas_orcamento(chave: str, pecas: pd.DataFrame) -> pd.DataFrame:
             continue
         falta = round(falta + valor, 2)
         faltantes.append(item)
-    if not faltantes or abs(venda_soma + falta - total) > 0.05:
-        return pecas
-    modelo = pecas.iloc[0].to_dict() if not pecas.empty else {}
-    if not modelo:
-        cab = query(
-            """
-            SELECT cliente, condicao_pagto, status
-            FROM next_orcamento
-            WHERE ltrim(trim(COALESCE(numero, '')), '0') = ?
-            LIMIT 1
-            """,
-            (orcamento,),
-        )
-        if not cab.empty:
-            modelo = {
-                "cliente": cab.iat[0, 0],
-                "condicao": cab.iat[0, 1],
-                "status": cab.iat[0, 2],
-                "data": detalhe.get("data"),
-                "nota": detalhe.get("nota_fiscal"),
-                "vendedor": None,
-            }
-    linhas = []
-    for item in faltantes:
-        linha = dict(modelo)
-        descricao = texto_limpo(item.descricao)
-        linha.update(
-            {
-                "produto": descricao,
-                "unidade": texto_limpo(item.unidade),
-                "quantidade": _numero_linha(item.quantidade),
-                "preco": _numero_linha(item.preco),
-                "marca": texto_limpo(item.marca),
-                "grupo": texto_limpo(item.grupo),
-                "cod_original": texto_limpo(item.cod_original),
-                "cod_fabricante": texto_limpo(item.cod_fabricante),
-                "codigo_produto": texto_limpo(item.codproduto),
-                "descricao_produto": descricao,
-                "descricao_original": descricao,
-                "estoque": item.estoque,
-                "local_estoque": texto_limpo(item.local_estoque),
-                "preco_compra": item.preco_compra,
-            }
-        )
-        linhas.append(linha)
-    extra = pd.DataFrame(linhas)
-    completo = extra if pecas.empty else pd.concat([pecas, extra], ignore_index=True)
-    completo.attrs["pecas_do_orcamento"] = True
-    return completo
+    if faltantes and abs(venda_soma + falta - total) <= 0.05:
+        extra = pd.DataFrame([_linha_peca_orcamento(item, modelo) for item in faltantes])
+        completo = extra if pecas.empty else pd.concat([pecas, extra], ignore_index=True)
+        completo.attrs["pecas_do_orcamento"] = True
+        return completo
+    if abs(soma_orc - total) <= 0.05 and len(itens) > len(pecas) and abs(venda_soma - total) > 0.5:
+        completo = pd.DataFrame([_linha_peca_orcamento(item, modelo) for item in itens.itertuples(index=False)])
+        completo.attrs["pecas_do_orcamento"] = True
+        return completo
+    return pecas
+
+
+def _modelo_pecas_orcamento(pecas: pd.DataFrame, orcamento: str, detalhe: dict) -> dict:
+    if not pecas.empty:
+        return pecas.iloc[0].to_dict()
+    cab = query(
+        """
+        SELECT cliente, condicao_pagto, status
+        FROM next_orcamento
+        WHERE ltrim(trim(COALESCE(numero, '')), '0') = ?
+        LIMIT 1
+        """,
+        (orcamento,),
+    )
+    if cab.empty:
+        return {
+            "data": detalhe.get("data"),
+            "nota": detalhe.get("nota_fiscal"),
+            "vendedor": None,
+        }
+    return {
+        "cliente": cab.iat[0, 0],
+        "condicao": cab.iat[0, 1],
+        "status": cab.iat[0, 2],
+        "data": detalhe.get("data"),
+        "nota": detalhe.get("nota_fiscal"),
+        "vendedor": None,
+    }
+
+
+def _linha_peca_orcamento(item, modelo: dict) -> dict:
+    linha = dict(modelo)
+    descricao = texto_limpo(item.descricao) or texto_limpo(item.codproduto)
+    linha.update(
+        {
+            "produto": descricao,
+            "unidade": texto_limpo(item.unidade),
+            "quantidade": _numero_linha(item.quantidade),
+            "preco": _numero_linha(item.preco),
+            "desconto_linha": _numero_linha(item.desconto),
+            "marca": texto_limpo(item.marca),
+            "grupo": texto_limpo(item.grupo),
+            "cod_original": texto_limpo(item.cod_original),
+            "cod_fabricante": texto_limpo(item.cod_fabricante),
+            "codigo_produto": texto_limpo(item.codproduto),
+            "descricao_produto": descricao,
+            "descricao_original": descricao,
+            "estoque": item.estoque,
+            "local_estoque": texto_limpo(item.local_estoque),
+            "preco_compra": item.preco_compra,
+        }
+    )
+    return linha
 
 
 def _grade_produtos_pedido(pecas: pd.DataFrame) -> tuple[pd.DataFrame, float, bool]:
@@ -14416,6 +14433,7 @@ def _grade_produtos_pedido(pecas: pd.DataFrame) -> tuple[pd.DataFrame, float, bo
     for item in pecas.itertuples(index=False):
         qtd = 0.0 if item.quantidade is None or pd.isna(item.quantidade) else float(item.quantidade)
         preco = 0.0 if item.preco is None or pd.isna(item.preco) else float(item.preco)
+        desconto = _numero_linha(getattr(item, "desconto_linha", 0))
         codigo_item = (
             texto_limpo(item.codigo_produto)
             or texto_limpo(item.cod_fabricante)
@@ -14438,9 +14456,9 @@ def _grade_produtos_pedido(pecas: pd.DataFrame) -> tuple[pd.DataFrame, float, bo
                 "ICMS (%)": None,
                 "IPI (%)": None,
                 "ICMSST (%)": None,
-                "Tp. desc.": None,
-                "Desc.": None,
-                "Valor": round(qtd * preco, 2),
+                "Tp. desc.": "Valor" if abs(desconto) >= 0.005 else None,
+                "Desc.": desconto if abs(desconto) >= 0.005 else None,
+                "Valor": round(qtd * preco - desconto, 2),
                 "Marca": texto_limpo(item.marca),
                 "Grupo": texto_limpo(item.grupo),
                 "Local": texto_limpo(item.local_estoque),
