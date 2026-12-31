@@ -87,6 +87,9 @@ def estilo_responsivo() -> None:
     st.html(
         """
         <style>
+        [data-testid="stElementToolbar"] {
+          display: none !important;
+        }
         @media (max-width: 768px) {
           html, body {
             overflow-x: hidden;
@@ -161,9 +164,6 @@ def estilo_responsivo() -> None:
           [data-testid="stDataEditor"] {
             width: 100% !important;
             max-width: 100% !important;
-          }
-          [data-testid="stElementToolbar"] {
-            display: none !important;
           }
           [data-testid="stDialog"] {
             align-items: flex-end;
@@ -16603,27 +16603,12 @@ def menus_next(administrador: bool) -> list[tuple[str, list[tuple[str, str]]]]:
             "Vendas/Faturamento",
             [
                 ("orcamento", "Orçamento"),
-                ("sem:orcamento_rapido", "Orçamento rápido"),
                 ("orcamento", "Consulta Orçamentos / Relatórios"),
                 ("orcamento", "Impressão de orçamentos"),
                 ("pedido", "Pedido de venda"),
                 ("pedido", "Consulta Pedidos / Relatórios"),
                 ("pedido", "Impressão de pedidos"),
-                ("sem:devolucao", "Devolução parcial de produtos"),
                 ("receber", "Faturamento (Contas a receber)"),
-                ("sem:comissao", "Comissões e fechamento de caixa"),
-                ("sem:entregas", "Entregas / expedição"),
-                ("sem:baixar_pedido", "Baixar pedido de venda"),
-                ("sem:baixar_lote", "Baixar pedidos de venda em lote"),
-                ("sem:agrupamento", "Agrupamento de pedidos"),
-                ("sem:pdv", "Venda rápida / orçamento (balcão)"),
-                ("sem:comandas", "Movimentação dos terminais/comandas"),
-                ("sem:caixa", "Abertura/fechamento de caixa"),
-                ("sem:mini_pdv", "Venda / Mini PDV"),
-                ("sem:pdv_cheia", "Venda / PDV tela cheia"),
-                ("sem:pdv_consulta", "Consulta vendas PDV"),
-                ("sem:comanda_terminal", "Comandas - terminal"),
-                ("pedido", "Pedidos de venda"),
                 ("vendas_cliente", "Vendas por cliente"),
                 ("vendas_qtde", "Vendas por cliente (qtde)"),
                 ("vendas_valor", "Vendas por cliente ($)"),
@@ -16631,8 +16616,7 @@ def menus_next(administrador: bool) -> list[tuple[str, list[tuple[str, str]]]]:
                 ("vendidos_produto", "Produtos vendidos por produto"),
                 ("ranking_qtd", "Ranking de produtos (qtde)"),
                 ("ranking_valor", "Ranking de produtos ($)"),
-                ("sem:pdv", "Vendas - PDV"),
-                ("sem:pedidos_abertos", "Pedidos em aberto"),
+                ("pedido", "Pedidos de venda"),
             ],
         ),
         (
@@ -16661,8 +16645,6 @@ def menus_next(administrador: bool) -> list[tuple[str, list[tuple[str, str]]]]:
             "Cobrança",
             [
                 ("cobranca", "Contas vencidas"),
-                ("sem:cheques_pagar", "Cheques a pagar"),
-                ("sem:cheques_receber", "Cheques a receber"),
             ],
         ),
         (
@@ -16683,10 +16665,6 @@ def menus_next(administrador: bool) -> list[tuple[str, list[tuple[str, str]]]]:
                 ("ranking_qtd", "Ranking de produtos (qtde)"),
                 ("ranking_valor", "Ranking de produtos ($)"),
                 ("visao", "Gráficos"),
-                ("sem:dre", "D.R.E."),
-                ("sem:comissao", "Comissões"),
-                ("sem:caixa", "Fechamento de caixa"),
-                ("sem:impostos", "Apuração de impostos"),
             ],
         ),
     ]
