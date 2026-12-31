@@ -1190,7 +1190,7 @@ def format_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 
 ALTURA_LINHA_PLANILHA = 72
-ALTURA_LINHA_ROTULO = 112
+ALTURA_LINHA_ROTULO = 40
 LIMITE_BAIXAS_RECENTES = 300
 LIMITE_GRADE_IMAGEM = 80
 _LARGURA_HISTORICO = 320
@@ -4537,14 +4537,14 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
         _linhas_numero(texto, mapa_pedido_aberto, "Pedido") if texto else [] for texto in pedidos
     ]
     linhas_card = max([1, *[len(grupo) for grupo in grupos_os], *[len(grupo) for grupo in grupos_pedido]])
-    altura = 36 if leve else _altura_caixa(linhas_card)
+    altura = 36 if leve else _altura_comum(grupos_os, grupos_pedido)
     if leve:
         coluna_os = ["" if numero is None else str(numero) for numero in numeros]
         coluna_pedido = [texto or "—" for texto in pedidos]
     else:
-        coluna_os = [_svg_rotulo("\n".join(grupo), 110, altura) if grupo else None for grupo in grupos_os]
+        coluna_os = [_svg_rotulo("\n".join(grupo), _LARGURA_OS, altura) if grupo else None for grupo in grupos_os]
         coluna_pedido = [
-            _svg_rotulo("\n".join(grupo), 168, altura) if grupo else None for grupo in grupos_pedido
+            _svg_rotulo("\n".join(grupo), _LARGURA_PEDIDO, altura) if grupo else None for grupo in grupos_pedido
         ]
     marcados = {int(valor) for valor in (st.session_state.get("os_lote_marcados") or [])}
     dias = [
@@ -4621,7 +4621,7 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
             if leve
             else st.column_config.ImageColumn(
                 "O.S.",
-                width=118,
+                width=_LARGURA_OS,
                 help="Clique para abrir a ordem.",
             )
         ),
@@ -4630,7 +4630,7 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
             if leve
             else st.column_config.ImageColumn(
                 "Pedido",
-                width=176,
+                width=_LARGURA_PEDIDO,
                 help="Clique para abrir o pedido de peças. O valor é o total do pedido.",
             )
         ),
@@ -4666,7 +4666,7 @@ def listar_contas_abertas(contas: pd.DataFrame) -> None:
         width="stretch",
         hide_index=True,
         height=420 if altura <= 160 else min(720, altura + 48),
-        row_height=altura + 6,
+        row_height=altura,
         column_config=config,
         on_select="rerun",
         selection_mode="single-cell",
@@ -8956,8 +8956,11 @@ def _codigos_receber_abertos() -> set[str]:
     return {str(valor) for valor in frame["codigo"].tolist() if str(valor or "").strip()}
 
 
-_PASSO_ROTULO = 16
-_FOLGA_ROTULO = 4
+_PASSO_ROTULO = 13
+_FONTE_ROTULO = 11
+_FOLGA_ROTULO = 2
+_LARGURA_PEDIDO = 108
+_LARGURA_OS = 96
 
 
 def _linhas_numero(texto: str, mapa: dict[str, float], prefixo: str = "") -> list[str]:
@@ -8979,16 +8982,36 @@ def _altura_caixa(qtd: int) -> int:
     return _FOLGA_ROTULO * 2 + _PASSO_ROTULO * qtd
 
 
+def _altura_comum(*grupos: list[list[str]]) -> int:
+    maior = 1
+    for lista in grupos:
+        for grupo in lista:
+            if grupo:
+                maior = max(maior, len(grupo))
+    return max(_altura_caixa(maior), ALTURA_LINHA_ROTULO)
+
+
+def preparar_cartoes(
+    grupos_pedido: list[list[str]], grupos_os: list[list[str]] | None = None
+) -> tuple[list[str], list[str], int]:
+    """Desenha Pedido e O.S. na mesma altura da linha, sem esticar o texto."""
+    grupos_os = grupos_os or []
+    altura = _altura_comum(grupos_pedido, grupos_os)
+    pedidos = _cartoes(grupos_pedido, _LARGURA_PEDIDO, altura)
+    ordens = _cartoes(grupos_os, _LARGURA_OS, altura) if grupos_os else []
+    return pedidos, ordens, altura
+
+
 def rotulo_numero_aberto(texto: str, mapa: dict[str, float], prefixo: str = "") -> str:
     return _svg_rotulo("\n".join(_linhas_numero(texto, mapa, prefixo)))
 
 
 @lru_cache(maxsize=4096)
-def _svg_rotulo(texto: str, largura: int = 148, altura_tela: int = 0) -> str:
+def _svg_rotulo(texto: str, largura: int = _LARGURA_PEDIDO, altura_tela: int = 0) -> str:
     linhas = [parte.strip() for parte in str(texto or "").split("\n") if parte.strip()]
     if not linhas:
         return ""
-    fonte = 13
+    fonte = _FONTE_ROTULO
     caixa = _altura_caixa(len(linhas))
     altura = caixa if altura_tela < caixa else altura_tela
     topo = (altura - caixa) / 2
@@ -8996,10 +9019,10 @@ def _svg_rotulo(texto: str, largura: int = 148, altura_tela: int = 0) -> str:
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura}" height="{altura}" viewBox="0 0 {largura} {altura}">',
         (
             f'<rect x="0.5" y="{topo + 0.5}" width="{largura - 1}" height="{caixa - 1}" '
-            f'rx="6" fill="#ffffff" stroke="#9dc7b4"/>'
+            f'rx="4" fill="#ffffff" stroke="#9dc7b4"/>'
         ),
     ]
-    inicio = topo + _FOLGA_ROTULO + 12
+    inicio = topo + _FOLGA_ROTULO + fonte * 0.82
     for indice, linha in enumerate(linhas):
         seguro = html.escape(linha, quote=False)
         cor = "#145c45" if indice == 0 or linha.startswith("Os ") else "#1a2e28"
@@ -9130,7 +9153,7 @@ def card_os(os_next: str, os_oficina: str, os_top: str, mapa_os: dict[str, float
     linhas = _linhas_os(os_next, os_oficina, os_top, mapa_os)
     if not linhas:
         return ""
-    return _svg_rotulo("\n".join(linhas), 176)
+    return _svg_rotulo("\n".join(linhas), _LARGURA_OS)
 
 
 def cards_os(
@@ -10743,8 +10766,14 @@ def dialogo_notas_cliente() -> None:
     st.session_state.nx_os_next_notas = os_next
     st.session_state.nx_os_oficina_notas = os_oficina
     st.session_state.nx_os_top_notas = os_top
-    pedidos_tela = com_aberto(pedidos, mapa_total_pedidos(pedidos), "PV")
+    mapa_pedidos_notas = mapa_total_pedidos(pedidos)
     mapa_os = mapa_aberto_os_oficina(os_oficina)
+    grupos_pedido = [_linhas_numero(pedido, mapa_pedidos_notas, "PV") for pedido in pedidos]
+    grupos_os = [
+        _linhas_os(proximo, oficina, topo, mapa_os)
+        for proximo, oficina, topo in zip(os_next, os_oficina, os_top, strict=True)
+    ]
+    pedidos_tela, os_tela, altura_linha = preparar_cartoes(grupos_pedido, grupos_os)
     mostrar_aviso_os_top("notas")
     visivel = pd.DataFrame(
         {
@@ -10754,7 +10783,7 @@ def dialogo_notas_cliente() -> None:
             "Situação": ["Vencida" if flag else "A vencer" for flag in linhas["eh_vencida"]],
             "Valor da dívida": linhas["divida"],
             "Pedido": pedidos_tela,
-            "O.S.": cards_os(os_next, os_oficina, os_top, mapa_os),
+            "O.S.": os_tela,
             "Baixar": ["Baixar"] * len(linhas),
         }
     )
@@ -10765,7 +10794,7 @@ def dialogo_notas_cliente() -> None:
         width="stretch",
         hide_index=True,
         height=min(420, max(160, 48 + len(visivel) * 35)),
-        row_height=ALTURA_LINHA_ROTULO,
+        row_height=altura_linha,
         key=chave_grade,
         on_select="rerun",
         selection_mode="single-cell",
@@ -10777,12 +10806,12 @@ def dialogo_notas_cliente() -> None:
             "Valor da dívida": st.column_config.NumberColumn("Valor da dívida", format="R$ %.2f", width="small"),
             "Pedido": coluna_rotulo(
                 "Pedido",
-                150,
+                _LARGURA_PEDIDO,
                 "Clique para abrir o pedido. O número fica em cima e o valor em aberto embaixo.",
             ),
             "O.S.": coluna_rotulo(
                 "O.S.",
-                180,
+                _LARGURA_OS,
                 "Nome em cima e código embaixo. Clique para abrir a O.S.",
             ),
             "Baixar": st.column_config.ButtonColumn(
@@ -10894,15 +10923,19 @@ def listar_next_abertas(
     mapa_pedido = mapa_total_pedidos(pedidos)
     mapa_os = mapa_aberto_os_oficina(os_oficina) if os_oficina else {}
     leve = len(contas) > LIMITE_GRADE_IMAGEM
+    altura_linha = 36 if leve else ALTURA_LINHA_ROTULO
     if leve:
         pedidos_tela = com_uma_linha(pedidos, mapa_pedido, "PV")
     else:
-        pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
-    if mostrar_vinculo and not leve:
-        os_tela = cards_os(os_next, os_oficina, os_top, mapa_os)
-    elif mostrar_vinculo:
+        grupos_pedido = [_linhas_numero(pedido, mapa_pedido, "PV") for pedido in pedidos]
+        grupos_os = [
+            _linhas_os(proximo, oficina, topo, mapa_os)
+            for proximo, oficina, topo in zip(os_next, os_oficina, os_top, strict=True)
+        ] if mostrar_vinculo else []
+        pedidos_tela, os_tela, altura_linha = preparar_cartoes(grupos_pedido, grupos_os)
+    if leve and mostrar_vinculo:
         os_tela = celulas_os(os_next, os_oficina, os_top, mapa_os)
-    else:
+    elif not mostrar_vinculo:
         os_tela = []
     notas_lista = [texto or "—" for texto in serie_notas_lancamento(contas, tipo)]
     colunas = {
@@ -10973,7 +11006,7 @@ def listar_next_abertas(
         "Pedido": coluna_numero(
             leve,
             "Pedido",
-            150,
+            _LARGURA_PEDIDO,
             "Clique para abrir o pedido. O valor é o total do pedido.",
             _clique_pedido(chave_pedido, chave_pedido_click),
             chave_pedido_click,
@@ -10997,7 +11030,7 @@ def listar_next_abertas(
     if mostrar_vinculo and not leve:
         config["O.S."] = coluna_rotulo(
             "O.S.",
-            180,
+            _LARGURA_OS,
             "Nome em cima e código embaixo. Clique para abrir a O.S.",
         )
     elif mostrar_vinculo:
@@ -11010,7 +11043,7 @@ def listar_next_abertas(
         "width": "stretch",
         "hide_index": True,
         "height": min(480, max(160, 48 + len(contas) * 35)),
-        "row_height": 36 if leve else ALTURA_LINHA_ROTULO,
+        "row_height": altura_linha,
         "key": chave_grade,
         "column_config": config,
         "alt": alt,
@@ -11084,15 +11117,19 @@ def listar_next_recentes(
     else:
         os_top = []
         mapa_os = {}
+    altura_linha = 36 if leve else ALTURA_LINHA_ROTULO
     if leve:
         pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
     else:
-        pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
-    if mostrar_vinculo and not leve:
-        os_tela = cards_os(os_next, os_oficina, os_top, mapa_os)
-    elif mostrar_vinculo:
+        grupos_pedido = [_linhas_numero(pedido, mapa_pedido, "PV") for pedido in pedidos]
+        grupos_os = [
+            _linhas_os(proximo, oficina, topo, mapa_os)
+            for proximo, oficina, topo in zip(os_next, os_oficina, os_top, strict=True)
+        ] if mostrar_vinculo else []
+        pedidos_tela, os_tela, altura_linha = preparar_cartoes(grupos_pedido, grupos_os)
+    if leve and mostrar_vinculo:
         os_tela = celulas_os(os_next, os_oficina, os_top, mapa_os)
-    else:
+    elif not mostrar_vinculo:
         os_tela = []
     notas_lista = [texto or "—" for texto in serie_notas_lancamento(contas, tipo)]
     colunas = {
@@ -11133,7 +11170,7 @@ def listar_next_recentes(
         "Pedido": coluna_numero(
             leve,
             "Pedido",
-            150,
+            _LARGURA_PEDIDO,
             "Clique para abrir o pedido. O valor é o total do pedido.",
             click_pedido_recentes,
             "nx_click_pedido_recentes",
@@ -11163,7 +11200,7 @@ def listar_next_recentes(
     if mostrar_vinculo and not leve:
         config["O.S."] = coluna_rotulo(
             "O.S.",
-            180,
+            _LARGURA_OS,
             "Nome em cima e código embaixo. Clique para abrir a O.S.",
         )
     elif mostrar_vinculo:
@@ -11174,7 +11211,7 @@ def listar_next_recentes(
         "width": "stretch",
         "hide_index": True,
         "height": min(480, max(160, 48 + len(contas) * 35)),
-        "row_height": 36 if leve else ALTURA_LINHA_ROTULO,
+        "row_height": altura_linha,
         "key": chave_grade,
         "column_config": config,
         "alt": "Documentos baixados do Next",
@@ -12666,10 +12703,7 @@ def painel_contas_next() -> None:
                 _linhas_os(proximo, oficina, topo, mapa_oficina)
                 for proximo, oficina, topo in zip(os_next, os_oficina, os_top, strict=True)
             ]
-            maior = max((len(grupo) for grupo in grupos_pedido + grupos_os if grupo), default=1)
-            altura_card = _altura_caixa(maior)
-            pedidos_tela = _cartoes(grupos_pedido, 148, altura_card)
-            os_tela = _cartoes(grupos_os, 176, altura_card)
+            pedidos_tela, os_tela, altura_card = preparar_cartoes(grupos_pedido, grupos_os)
             abertos_next = _codigos_receber_abertos()
             st.session_state.nx_os_aberta_lancamento = [
                 _chaves_os_abertas(oficina, proximo, mapa_oficina, abertos_next)
@@ -12684,7 +12718,8 @@ def painel_contas_next() -> None:
             if leve:
                 pedidos_tela = _sem_vazio(com_uma_linha(pedidos, mapa_pedido, "PV"))
             else:
-                pedidos_tela = com_aberto(pedidos, mapa_pedido, "PV")
+                grupos_pedido = [_linhas_numero(pedido, mapa_pedido, "PV") for pedido in pedidos]
+                pedidos_tela, _, altura_card = preparar_cartoes(grupos_pedido)
             os_tela = []
         saldos_parcela = [
             0.0 if flag else round(max(0.0, float(valor) - float(recebido)), 2)
@@ -12800,7 +12835,7 @@ def painel_contas_next() -> None:
                 "Pedido": coluna_numero(
                     leve,
                     "Pedido",
-                    150,
+                    _LARGURA_PEDIDO,
                     "Clique para abrir o pedido. O valor é o total do pedido.",
                     click_pedido_lancamento,
                     "nx_click_pedido_grade",
@@ -12810,7 +12845,7 @@ def painel_contas_next() -> None:
                     if leve
                     else coluna_rotulo(
                         "O.S.",
-                        180,
+                        _LARGURA_OS,
                         "Nome em cima e código embaixo. Clique para abrir a O.S.",
                     )
                 ),
@@ -12855,7 +12890,7 @@ def painel_contas_next() -> None:
             config_grade.pop("Marcar", None)
             config_grade.pop("Marcar O.S.", None)
         if tipo == "receber" and altura_card:
-            altura_grade = altura_card + 6
+            altura_grade = altura_card
         else:
             altura_grade = 36 if leve else ALTURA_LINHA_ROTULO
         if tipo == "pagar":
